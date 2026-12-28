@@ -1,0 +1,28 @@
+# Local toolchain
+.tools/
+
+# Build output and generated artifacts
+build/
+blood-*.zip
+*.apk
+*.idsig
+*.jar
+*.dex
+*.so
+*.class
+
+# Signing keys (keep locally for app updates)
+*.keystore
+*.jks
+
+# Logs and temp files
+*.log
+*.tmp
+*.swp
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

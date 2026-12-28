@@ -1,0 +1,55 @@
+param([ValidateSet('pulse','gallery')][string]$App='pulse')
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+Set-Location $PSScriptRoot
+$root = $PSScriptRoot
+$env:Path = "$root/.tools/bin;$env:JAVA_HOME/bin;$env:Path"
+$env:ANDROID_NDK_HOME = "$env:ANDROID_HOME/ndk/27.0.12077973"
+$bin = "$env:ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin"
+$tools = "$env:ANDROID_HOME/build-tools/36.0.0"
+$platform = "$env:ANDROID_HOME/platforms/android-36/android.jar"
+$jar = "$root/.tools/zxing.jar"
+if ((Get-FileHash $jar).Hash -ne '8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82') { throw 'Invalid ZXing' }
+$label = if ($App -eq 'gallery') { 'Gallery' } else { 'Pulse' }
+$out = if ($App -eq 'gallery') { "$root/build/gallery" } else { "$root/build" }
+$lib = "$out/apk/lib/arm64-v8a"
+$android = "$root/blood-native/standalone/android"
+New-Item -ItemType Directory -Force $lib | Out-Null
+Set-Location $out
+New-Item -ItemType Directory -Force ./classes,./assets,./project/.blood-native,./layout | Out-Null
+Copy-Item "$root/blood-native/standalone/layout/src","$root/blood-native/standalone/layout/workspace.blood" ./layout -Recurse -Force
+Copy-Item "$root/$App/src" ./project -Recurse -Force
+Copy-Item "$root/blood-native/blood/native","$root/blood-native/standalone/host" ./project/.blood-native -Recurse -Force
+'Workspace { members: ["src", ".blood-native/native", ".blood-native/host"], toolchain: "0.0.25" }' | Set-Content ./project/workspace.blood
+Set-Location ./project
+blood check app
+blood build bn_host --release --emit cdylib --target android-arm64 -o "$lib/libbloodapp.so"
+Set-Location ../layout
+blood build layout --release --rt-prefix bnl --emit cdylib --target android-arm64 -o "$lib/liblayout.so"
+Set-Location "$root/blood-native"
+& "$bin/clang.exe" --target=aarch64-linux-android28 -Ipackages/blood-native/ios -Istandalone/layout -O2 -fPIC -shared '-Wl,-z,max-page-size=16384' standalone/android/bridge.c standalone/layout/adapter.c '-Wl,--no-undefined' "-L$lib" -lbloodapp -llayout -lm -llog -o "$lib/libbloodnative.so"
+Set-Location $out
+Copy-Item "$android/ZXing-LICENSE.txt" ./assets
+python "$root/blood-native/standalone/package.py" android "$root/$App" $out
+$manifest = Get-Content ./AndroidManifest.xml -Raw
+$resourceArgs = @()
+if ($App -eq 'gallery') {
+    & "$tools/aapt2.exe" compile --dir "$root/gallery/res" -o ./gallery-res.zip
+    $resourceArgs = @('--java','./generated','--custom-package','dev.bloodnative.tour','./gallery-res.zip')
+    . "$root/gallery/prepare.ps1"
+}
+$manifest.Replace('bloodtour',"plasma$App").Replace('Blood Tour',$label) | Set-Content ./AndroidManifest.xml
+& "$tools/aapt2.exe" link -I $platform --manifest ./AndroidManifest.xml --rename-manifest-package "dev.bloodnative.plasma.$App" -A ./assets -o ./unsigned.apk @resourceArgs
+$sourceDir = if ($App -eq 'gallery') { "$out/java" } else { "$android/src/dev/bloodnative/tour" }
+$sources = (Get-ChildItem "$sourceDir/*.java").FullName
+if ($App -eq 'gallery') { $sources += "$out/generated/dev/bloodnative/tour/R.java" }
+javac --release 11 -encoding UTF-8 -classpath "$platform;$jar" -d ./classes $sources
+jar cf ./host.jar -C ./classes .
+& "$tools/d8.bat" --min-api 28 --lib $platform --output ./apk $jar ./host.jar
+jar uf ./unsigned.apk -C ./apk classes.dex -C ./apk lib
+& "$tools/zipalign.exe" -f 4 ./unsigned.apk ./aligned.apk
+if (!(Test-Path ./debug.keystore)) {
+    keytool -genkeypair -keystore ./debug.keystore -alias $App -storepass android -keypass android -keyalg RSA -validity 3650 -dname "CN=$label Debug"
+}
+& "$tools/apksigner.bat" sign --ks ./debug.keystore --ks-pass pass:android --out "$out/$label.apk" ./aligned.apk
+& "$tools/apksigner.bat" verify "$out/$label.apk"
