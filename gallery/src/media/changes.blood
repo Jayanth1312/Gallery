@@ -1,0 +1,121 @@
+namespace bn_host
+
+// Queue layout: signed count (-1 requests a full refresh), deadline,
+// next allowed scan, then sorted unique signed media IDs.
+@export("gallery_changes")
+pub fn gallery_changes(mut q: [i64], op: i32, id: i64, now: i64) -> i64 {
+    if q.len < 4 { return 0 }
+    if op == 1 {
+        if q[1] > now { return q[1] - now }
+        return 0
+    }
+    if op == 2 || op == 3 {
+        let count = q[0]
+        q[0] = 0
+        q[1] = 0
+        if op == 2 { q[2] = now + 96 }
+        if count > 0 { return count }
+        return 0
+    }
+    if q[0] < 0 { return 0 }
+    if q[0] == 0 {
+        q[1] = now + 24
+        if q[2] > q[1] { q[1] = q[2] }
+    }
+    let end = 3 + q[0].to_u64()
+    let i: u64 = 3
+    while i < end && q[i] < id { i += 1 }
+    if i < end && q[i] == id { return 0 }
+    if id == 0 || end == q.len {
+        q[0] = -1
+        return 0
+    }
+    let j = end
+    while j > i {
+        q[j] = q[j - 1]
+        j -= 1
+    }
+    q[i] = id
+    q[0] += 1
+    0
+}
+
+// Describe edits to an immutable scan. The first n slots map sorted IDs
+// to provider rows. Remaining pairs are (old position, replacement or -1).
+// Appends use the old length as their position.
+@export("gallery_patch")
+pub fn gallery_patch(old: [i64], delta: [i64], ids: [i64], mut work: [i32]) -> i32 {
+    let n = ids.len
+    if n == 0 || work.len < n * 3 || delta.len / 6 > n { return -1 }
+    for i in 0..n {
+        if i > 0 && ids[i] <= ids[i-1] { return -1 }
+        work[i] = -1
+    }
+    for i in 0..delta.len / 6 {
+        let id = delta[i*6]
+        let j: u64 = 0
+        while j < n && ids[j] < id { j += 1 }
+        if j == n || ids[j] != id || work[j] >= 0 { return -1 }
+        work[j] = i.to_i32()
+    }
+    let used = n
+    for i in 0..old.len / 6 {
+        let id = old[i*6]
+        if id < ids[0] || id > ids[n-1] { continue }
+        let lo: u64 = 0
+        let hi = n
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if ids[mid] < id { lo = mid + 1 } else { hi = mid }
+        }
+        if lo == n || ids[lo] != id { continue }
+        let update = work[lo]
+        if update == -2 { return -1 }
+        work[lo] = -2
+        if update >= 0 {
+            let field: u64 = 1
+            while field < 6 && old[i*6+field] == delta[update.to_u64()*6+field] { field += 1 }
+            if field == 6 { continue }
+        }
+        work[used] = i.to_i32()
+        work[used+1] = update
+        used += 2
+    }
+    for i in 0..n {
+        if work[i] < 0 { continue }
+        work[used] = (old.len / 6).to_i32()
+        work[used+1] = work[i]
+        used += 2
+    }
+    ((used - n) / 2).to_i32()
+}
+
+test "change batches preserve deadlines, sort IDs and escalate overflow" {
+    let q = Vec.filled<i64>(5, 0)
+    gallery_changes(mut q.items.slice_mut(0,5),0,14,0)
+    gallery_changes(mut q.items.slice_mut(0,5),0,-2,10)
+    gallery_changes(mut q.items.slice_mut(0,5),0,14,23)
+    assert gallery_changes(mut q.items.slice_mut(0,5),1,0,23) == 1
+    assert gallery_changes(mut q.items.slice_mut(0,5),2,0,24) == 2
+    assert q[0] == 0 && q[3] == -2 && q[4] == 14
+    gallery_changes(mut q.items.slice_mut(0,5),0,1,25)
+    assert gallery_changes(mut q.items.slice_mut(0,5),1,0,25) == 95
+    gallery_changes(mut q.items.slice_mut(0,5),0,2,26)
+    gallery_changes(mut q.items.slice_mut(0,5),0,3,27)
+    assert q[0] == -1
+    assert gallery_changes(mut q.items.slice_mut(0,5),2,0,120) == 0
+    gallery_changes(mut q.items.slice_mut(0,5),0,0,125)
+    assert q[0] == -1
+}
+
+test "patch keeps unchanged records, replaces edits, removes missing IDs and appends new rows" {
+    let old: Vec<i64> = [1,10,0,0,1,0, -2,20,0,0,2,0, 3,30,0,0,1,0]
+    let delta: Vec<i64> = [4,40,0,0,1,0, -2,50,0,0,2,0, 1,10,0,0,1,0]
+    let ids: Vec<i64> = [-2,1,3,4]
+    let work = Vec.filled<i32>(12,0)
+    assert gallery_patch(old.view_of(),delta.view_of(),ids.view_of(),mut work.items.slice_mut(0,12)) == 3
+    assert work[4] == 1 && work[5] == 1 && work[6] == 2 && work[7] == -1
+    assert work[8] == 3 && work[9] == 0
+    let invalid: Vec<i64> = [4,40,0,0,1,0, 4,50,0,0,1,0]
+    assert gallery_patch(old.view_of(),invalid.view_of(),ids.view_of(),mut work.items.slice_mut(0,12)) == -1
+}

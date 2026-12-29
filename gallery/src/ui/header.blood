@@ -1,9 +1,9 @@
 namespace app
 
 pub fn draw_header(mut v: native.View<Msg>, s: State, top: f32, theme: Theme) {
-    let in_folder = s.in_folder()
+    let in_folder = s.nested()
     let has_actions = s.has_actions()
-    let active = filter_active(s.filters, s.oldest)
+    let active = if s.overview() { s.folder_sort != 100 } else { filter_active(s.filters, s.oldest) }
     let filter_icon_opt = active_filter_icon(s.filters)
     let count_text = item_count_label(s.item_count, s.loading)
 
@@ -26,7 +26,7 @@ pub fn draw_header(mut v: native.View<Msg>, s: State, top: f32, theme: Theme) {
                 radius: 24.0,
                 press_opacity: 0.45,
             }) { v =>
-                v.label("Back to folders")
+                v.label(if s.viewer { "Back to media" } else { "Back to folders" })
                 v.on_press(.Back)
                 draw_back_icon(mut v, "icon", 22.0, theme.ink)
             }
@@ -37,7 +37,7 @@ pub fn draw_header(mut v: native.View<Msg>, s: State, top: f32, theme: Theme) {
                 font_size: 19.0,
                 weight: .Medium,
             })
-            if has_actions && !count_text.is_empty() {
+            if !(s.tab is .Photos) && !s.overview() && !count_text.is_empty() {
                 v.lines("subtitle", count_text, 1, native.Style {
                     color: theme.subtitle,
                     font_size: 13.0,
@@ -66,10 +66,17 @@ pub fn draw_header(mut v: native.View<Msg>, s: State, top: f32, theme: Theme) {
                     if filter_icon_opt == OPT_ALL {
                         draw_sort_icon(mut v, "icon", 21.0, icon_color)
                     } else {
-                        draw_option_icon(mut v, "icon", filter_icon_opt, 21.0, icon_color)
+                        draw_option_icon(mut v, "icon", filter_icon_opt, 21.0, icon_color, active)
                     }
                 }
             }
+        }
+        if s.tab is .Bin {
+            v.col("select",native.Style { height: 48.0, padding_x: 12.0, justify: .Center }) { v =>
+                v.on_press(.GridCommand("select"))
+                v.text("label","Select",native.Style { color: theme.accent, font_size: 16.0 })
+            }
+        } else {
             v.col("more", native.Style {
                 width: 48.0,
                 height: 48.0,

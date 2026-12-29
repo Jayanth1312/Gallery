@@ -1,7 +1,7 @@
 namespace app
 
 pub fn draw_bottom_bar(mut v: native.View<Msg>, s: State, bottom: f32, theme: Theme) {
-    let tabs: Vec<Tab> = [.Photos, .Folders, .Bin]
+    let tabs: Vec<Tab> = [.Photos, .Folders]
     v.row("tabs", native.Style {
         position: .Absolute,
         left: 0.0,

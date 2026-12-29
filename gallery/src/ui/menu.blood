@@ -29,17 +29,17 @@ pub fn draw_menu_overlay(mut v: native.View<Msg>, s: State, header_height: f32, 
         overflow: .Hidden,
     }) { v =>
         if is_sort {
-            let options = menu_options()
+            let options = if s.overview() { folder_options() } else { menu_options() }
             for item in options {
                 let opt = item.option
+                if s.tab is .Favourites && opt == OPT_FAVOURITES { continue }
                 if opt == OPT_PHOTO || opt == OPT_NEWEST {
                     v.space("div_$opt", native.Style {
                         height: 1.0,
                         background: theme.divider,
                     })
                 }
-                let selected = option_selected(s.filters, s.oldest, opt)
-                let enabled = opt != OPT_FAVOURITES || v.env.os >= 30
+                let selected = if s.overview() { s.folder_sort == opt } else { option_selected(s.filters, s.oldest, opt) }
                 let color = if selected { theme.accent } else { theme.ink }
                 v.row("opt_$opt", native.Style {
                     min_height: 48.0,
@@ -47,15 +47,11 @@ pub fn draw_menu_overlay(mut v: native.View<Msg>, s: State, header_height: f32, 
                     padding_right: 12.0,
                     padding_y: 7.0,
                     align: .Center,
-                    opacity: if enabled { 1.0 } else { 0.45 },
-                    press_background: if enabled { theme.divider } else { native.CLEAR },
+                    press_background: theme.divider,
                 }) { v =>
                     v.selected(selected)
-                    v.disabled(!enabled)
-                    if enabled {
-                        v.on_press(.ChooseOption(opt))
-                    }
-                    draw_option_icon(mut v, "icon", opt, 21.0, color)
+                    v.on_press(.ChooseOption(opt))
+                    if !s.overview() { draw_option_icon(mut v, "icon", opt, 21.0, color, selected) }
                     v.text("label", item.label, native.Style {
                         flex: 1.0,
                         color,
@@ -71,18 +67,10 @@ pub fn draw_menu_overlay(mut v: native.View<Msg>, s: State, header_height: f32, 
                 }
             }
         } else {
-            v.row("select", native.Style {
-                height: 48.0,
-                padding_left: 16.0,
-                align: .Center,
-                opacity: 0.55,
-            }) { v =>
-                v.disabled(true)
-                v.text("label", "Select", native.Style {
-                    color: theme.ink,
-                    font_size: 16.0,
-                })
+            if !s.overview() {
+                grid_option(mut v,"select","Select",theme)
             }
+            grid_option(mut v,"settings","Settings",theme)
         }
     }
 }

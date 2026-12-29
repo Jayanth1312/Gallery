@@ -1,0 +1,56 @@
+namespace app
+
+pub fn draw_viewer(s: State, mut v: native.View<Msg>) {
+    let theme = theme_for(v.env.dark)
+    let item = s.media
+    let seq = s.viewer_seq
+    let action = std.json.encode(s.viewer_action)
+    let blocked = s.in_folder() || !s.viewer_panel.is_empty() || !(s.menu is .None)
+    let top = v.env.top + 4.0
+    let bottom = v.env.bottom + 12.0
+    let left = v.env.left + 12.0
+    let right = v.env.right + 12.0
+    let available = v.env.height - top - bottom - 56.0
+    let menu_height = if item.trash { 146.0 } else if item.movie { 138.0 } else { 276.0 }
+    // The media stage is behind this Blood surface. Only the bars paint a background.
+    v.tree.nodes[0].style.background = native.CLEAR
+    v.col("viewer",native.Style { flex: 1.0 }) { v =>
+        v.native("bridge","ViewerBridge","{\"action\":$action,\"seq\":$seq,\"blocked\":$blocked}",native.Style { position: .Absolute, width: 1.0, height: 1.0 }) { v =>
+            v.on_event("onViewerItem") { move e => .ViewerItemChanged(e.body.clone()) }
+        }
+        viewer_bars(mut v,item)
+        if s.in_folder() {
+            v.col("album",native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, background: theme.paper, padding_bottom: v.env.bottom }) { v =>
+                gallery_content(mut v,s)
+            }
+            v.on_back(.Back)
+        } else if s.menu is .More {
+            v.col("scrim",native.Style { position: .Absolute, left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, background: native.CLEAR }) { v =>
+                v.label("Dismiss menu")
+                v.on_press(.DismissMenu)
+            }
+            v.scroll("options",native.Style { position: .Absolute, right, top: top+54.0, width: 218.0, height: if available < menu_height { available } else { menu_height }, radius: 16.0, shadow_y: 2.0, shadow_blur: 10.0, shadow_color: native.BLACK.fade(0.18), background: theme.panel, overflow: .Hidden }) { v =>
+                if item.trash {
+                    viewer_option(mut v,"restore","Restore")
+                    viewer_option(mut v,"delete","Delete permanently")
+                    viewer_option(mut v,"info","Info")
+                } else {
+                    viewer_option(mut v,"move","Move to folder")
+                    viewer_option(mut v,"copy","Copy to folder")
+                    viewer_option(mut v,"rename","Rename")
+                    if !item.movie {
+                        viewer_option(mut v,"pdf","Convert to PDF")
+                        viewer_option(mut v,"wallpaper","Set as wallpaper")
+                        viewer_option(mut v,"contact","Set as contact avatar")
+                    }
+                }
+            }
+            v.on_back(.DismissMenu)
+        }
+        if s.viewer_panel == "adjust" {
+            viewer_calendar(mut v,s)
+        } else if !s.viewer_panel.is_empty() {
+            viewer_panel(mut v,s,left,right,bottom)
+        }
+    }
+}

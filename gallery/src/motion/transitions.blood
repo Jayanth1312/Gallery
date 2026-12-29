@@ -1,0 +1,308 @@
+namespace bn_host
+
+// Reused per viewer. Android supplies viewport, pointer samples and animation time.
+// 0..5 width, height, density, touch slop, previous/next availability
+// 6..11 drag x/y, velocity x/y, locked axis, eased progress
+// 12..16 starting x/y, scale, background and controls opacity
+// 17..21 thumbnail centre x/y, width (0 when missing), fitted image width/height
+// 22..31 frame x/y, scale, background/controls/media opacity, crop x/y, side x positions
+// 32..33 release direction and duration in milliseconds
+priv fn motion_abs(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+priv fn motion_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn motion_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+// Hermite interpolation with a bounded release tangent and zero final speed.
+priv fn settle_fraction(p: f32, tangent: f32) -> f32 {
+    let slope = motion_min(3.0,motion_max(0.0,tangent))
+    p*p*(3.0-2.0*p)+slope*p*(1.0-p)*(1.0-p)
+}
+
+@export("gallery_motion")
+pub fn gallery_motion(mut v: [f32], op: i32) -> u32 {
+    if v.len != 34 || v[0] <= 0.0 || v[1] <= 0.0 || v[2] <= 0.0 { return 0 }
+    let stride = v[0] + 14.0 * v[2]
+    let dx = v[6]
+    let dy = v[7]
+    let ax = motion_abs(dx)
+    let available = if dx < 0.0 { v[5] > 0.0 } else { v[4] > 0.0 }
+    let p = v[11]
+    if op == 8 {
+        // Info uses a separate frame. 12=start, 13=target, 14=screens/sec.
+        let delta = v[13]-v[12]
+        let toward = if delta*v[14] > 0.0 { motion_abs(v[14]) } else { 0.0 }
+        v[33] = (290.0+170.0*motion_abs(delta))/(1.0+motion_min(0.65,0.08*toward))
+        let tangent = if motion_abs(delta) > 0.001 { v[14]*v[33]/(1000.0*delta) } else { 0.0 }
+        v[22] = v[12]+delta*settle_fraction(p,tangent)
+        return 1
+    }
+    if op == 7 {
+        // Project the reveal briefly in the direction of the release.
+        let fast = motion_abs(v[9]) > 580.0*v[2]
+        v[32] = if (fast && v[9] < 0.0) || (!fast && p >= 0.5) { 1.0 } else { 0.0 }
+        return 1
+    }
+    if op == 6 {
+        // p=0 is the exact cover square, p=1 the full screen. Keep the
+        // contents undistorted and reveal the longer axis as the square grows.
+        let side = motion_min(v[0],v[1])
+        let scale = v[19]/side
+        v[22] = (v[17]-v[0]*0.5)*(1.0-p)
+        v[23] = (v[18]-v[1]*0.5)*(1.0-p)
+        v[24] = scale+(1.0-scale)*p
+        v[28] = (v[0]-side)*0.5*(1.0-p)
+        v[29] = (v[1]-side)*0.5*(1.0-p)
+        v[33] = 390.0
+        return 1
+    }
+    if op == 1 || op == 2 {
+        // Release or cancel. Capture the last rendered frame for settling.
+        for i in 0..5 { v[12+i] = v[22+i] }
+        v[32] = 0.0
+        v[33] = 180.0
+        if v[10] == 1.0 {
+            let speed = motion_abs(v[8])
+            let fling = v[8] * dx > 0.0 && speed > 480.0 * v[2]
+            let limit = if fling { v[3] } else { motion_max(1.0,v[0]/8.0) }
+            if op == 1 && available && ax >= limit { v[32] = if dx < 0.0 { 1.0 } else { -1.0 } }
+            let distance = motion_abs(-v[32]*stride - v[12])
+            // Keep a long braking tail even for a short remaining distance.
+            let travel = motion_min(1.0,distance/stride)
+            let toward = if (-v[32]*stride-v[12])*v[8] > 0.0 { speed } else { 0.0 }
+            v[33] = (290.0+170.0*travel)/(1.0+motion_min(0.65,0.08*toward/stride))
+        } else if op == 1 && v[10] == 2.0 && dy > v[3] && (dy > v[1]*0.12 || v[9] > 620.0*v[2]) {
+            v[32] = 2.0
+        }
+        return 1
+    }
+    if op == 4 {
+        // Shrink a centre crop into the tile. Fade down when it is offscreen.
+        let target = v[19] > 0.0
+        let side = if v[20] > 0.0 && v[21] > 0.0 { motion_min(v[20],v[21]) } else { motion_min(v[0],v[1]) }
+        let x = if target { v[17] - v[0]*0.5 } else { v[12] }
+        let y = if target { v[18] - v[1]*0.5 } else { v[13] + 48.0*v[2] }
+        let scale = if target { v[19]/side } else { v[14]*0.88 }
+        v[22] = v[12] + (x-v[12])*p
+        v[23] = v[13] + (y-v[13])*p
+        v[24] = v[14] + (scale-v[14])*p
+        v[25] = v[15]*(1.0-p)
+        v[26] = v[16]*motion_max(0.0,1.0-3.0*p)
+        v[27] = if target { 1.0 } else { 1.0-p }
+        v[28] = if target { (v[0]-side)*0.5*p } else { 0.0 }
+        v[29] = if target { (v[1]-side)*0.5*p } else { 0.0 }
+        v[33] = 230.0
+        return 1
+    }
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    if op == 0 {
+        if v[10] == 0.0 && motion_max(ax,motion_abs(dy)) > v[3] {
+            v[10] = if ax > motion_abs(dy) { 1.0 } else { 2.0 }
+        }
+        if v[10] == 1.0 { x = if available { dx } else { dx*0.22 } }
+        if v[10] == 2.0 {
+            x = dx
+            y = motion_max(0.0,dy)
+        }
+    } else if op == 3 {
+        // Cubic Hermite, with measured initial velocity and zero arrival
+        // velocity. Bound the tangent to keep the path monotone.
+        let delta = -v[32]*stride-v[12]
+        let slope = if motion_abs(delta) > 0.01 { motion_min(3.0,motion_max(0.0,v[8]*v[33]/(1000.0*delta))) } else { 0.0 }
+        let eased = settle_fraction(p,slope)
+        x = v[12] + delta*eased
+        y = v[13]*(1.0-p)
+    } else {
+        v[10] = 0.0
+        v[32] = 0.0
+    }
+    let pull = motion_min(1.0,y/motion_max(1.0,v[1]*0.4))
+    v[22] = x
+    v[23] = y
+    v[24] = 1.0 - 0.18*pull
+    v[25] = 1.0 - 0.68*pull
+    v[26] = motion_max(0.0,1.0-3.0*pull)
+    v[27] = 1.0
+    v[28] = 0.0
+    v[29] = 0.0
+    v[30] = x-stride
+    v[31] = x+stride
+    1
+}
+
+test "viewer locks the swipe axis, resists edges and honours a fast release" {
+    let v = Vec.filled<f32>(34,0.0)
+    v[0] = 600.0
+    v[1] = 1200.0
+    v[2] = 1.0
+    v[3] = 8.0
+    v[5] = 1.0
+    v[6] = 5.0
+    assert gallery_motion(mut v.items.slice_mut(0,34),0) == 1 && v[10] == 0.0
+    v[6] = 200.0
+    gallery_motion(mut v.items.slice_mut(0,34),0)
+    assert v[10] == 1.0 && v[22] == 44.0
+    gallery_motion(mut v.items.slice_mut(0,34),1)
+    assert v[32] == 0.0
+    v[6] = -50.0
+    v[7] = 400.0
+    v[8] = -900.0
+    gallery_motion(mut v.items.slice_mut(0,34),0)
+    assert v[10] == 1.0 && v[31] == 564.0
+    gallery_motion(mut v.items.slice_mut(0,34),1)
+    assert v[32] == 1.0 && v[33] >= 300.0 && v[33] <= 460.0
+    v[11] = 1.0
+    gallery_motion(mut v.items.slice_mut(0,34),3)
+    assert v[22] == -614.0 && v[31] == 0.0
+    gallery_motion(mut v.items.slice_mut(0,34),5)
+    v[5] = 0.0
+    v[6] = -190.0
+    v[7] = 0.0
+    gallery_motion(mut v.items.slice_mut(0,34),0)
+    gallery_motion(mut v.items.slice_mut(0,34),1)
+    assert v[32] == 0.0
+}
+
+test "short pulls restore, cancellations never dismiss and long pulls close" {
+    let v = Vec.filled<f32>(34,0.0)
+    v[0] = 600.0
+    v[1] = 1200.0
+    v[2] = 2.0
+    v[3] = 16.0
+    v[7] = 100.0
+    gallery_motion(mut v.items.slice_mut(0,34),0)
+    assert v[10] == 2.0 && v[24] < 1.0 && v[25] < 1.0
+    gallery_motion(mut v.items.slice_mut(0,34),1)
+    assert v[32] == 0.0
+    v[11] = 1.0
+    gallery_motion(mut v.items.slice_mut(0,34),3)
+    assert v[23] == 0.0 && v[24] == 1.0 && v[25] == 1.0 && v[26] == 1.0
+    v[7] = 300.0
+    gallery_motion(mut v.items.slice_mut(0,34),0)
+    gallery_motion(mut v.items.slice_mut(0,34),2)
+    assert v[32] == 0.0
+    gallery_motion(mut v.items.slice_mut(0,34),1)
+    assert v[32] == 2.0
+}
+
+test "dismiss ends on the centre cropped thumbnail or fades without a target" {
+    let v = Vec.filled<f32>(34,0.0)
+    v[0] = 600.0
+    v[1] = 1200.0
+    v[2] = 2.0
+    v[11] = 1.0
+    v[14] = 1.0
+    v[15] = 1.0
+    v[16] = 1.0
+    v[17] = 100.0
+    v[18] = 200.0
+    v[19] = 100.0
+    v[20] = 600.0
+    v[21] = 400.0
+    gallery_motion(mut v.items.slice_mut(0,34),4)
+    assert v[22] == -200.0 && v[23] == -400.0 && v[24] == 0.25
+    assert v[28] == 100.0 && v[29] == 400.0 && v[27] == 1.0
+    v[19] = 0.0
+    gallery_motion(mut v.items.slice_mut(0,34),4)
+    assert v[23] == 96.0 && v[28] == 0.0 && v[29] == 0.0 && v[27] == 0.0
+}
+
+test "folder expansion and return use the same square and full screen" {
+    let v = Vec.filled<f32>(34,0.0)
+    v[0] = 600.0
+    v[1] = 1200.0
+    v[2] = 2.0
+    v[17] = 450.0
+    v[18] = 300.0
+    v[19] = 270.0
+    gallery_motion(mut v.items.slice_mut(0,34),6)
+    assert v[22] == 150.0 && v[23] == -300.0 && v[24] == 0.45
+    assert v[28] == 0.0 && v[29] == 300.0
+    v[11] = 1.0
+    gallery_motion(mut v.items.slice_mut(0,34),6)
+    assert v[22] == 0.0 && v[23] == 0.0 && v[24] == 1.0 && v[29] == 0.0
+    v[0] = 1200.0
+    v[1] = 600.0
+    v[11] = 0.0
+    gallery_motion(mut v.items.slice_mut(0,34),6)
+    assert v[28] == 300.0 && v[29] == 0.0
+}
+
+test "media stays opaque across every step of a tile return" {
+    let v = Vec.filled<f32>(34,0.0)
+    v[0] = 1080.0
+    v[1] = 2400.0
+    v[2] = 3.0
+    v[12] = 50.0
+    v[13] = 420.0
+    v[14] = 0.9
+    v[15] = 0.6
+    v[17] = 324.0
+    v[18] = 760.0
+    v[19] = 216.0
+    v[20] = 1080.0
+    v[21] = 1440.0
+    for i in 0..31 {
+        v[11] = i.to_f32()/30.0
+        assert gallery_motion(mut v.items.slice_mut(0,34),4) == 1
+        assert v[27] == 1.0 && v[26] == 0.0
+        if i == 0 { assert v[22] == 50.0 && v[23] == 420.0 }
+    }
+    assert v[22] == -216.0 && v[23] == -440.0 && v[25] == 0.0
+    assert motion_abs((v[1]-2.0*v[29])*v[24]-216.0) < 0.01
+}
+
+test "a held page eases into the last quarter without overshoot" {
+    let v = Vec.filled<f32>(34,0.0)
+    v[0] = 400.0
+    v[1] = 800.0
+    v[2] = 1.0
+    v[5] = 1.0
+    v[6] = -310.0
+    gallery_motion(mut v.items.slice_mut(0,34),0)
+    gallery_motion(mut v.items.slice_mut(0,34),1)
+    assert v[33] > 300.0
+    let last = v[31]
+    for i in 1..21 {
+        v[11] = i.to_f32()/20.0
+        gallery_motion(mut v.items.slice_mut(0,34),3)
+        assert v[31] <= last && v[31] >= 0.0
+        if i == 1 { assert v[31] > 102.0 }
+        if i == 19 { assert v[31] < 2.0 }
+        last = v[31]
+    }
+    assert last == 0.0
+}
+
+test "info follows release direction or the nearest endpoint" {
+    let v = Vec.filled<f32>(34,0.0)
+    v[0] = 1080.0
+    v[1] = 2400.0
+    v[2] = 3.0
+    v[11] = 0.25
+    gallery_motion(mut v.items.slice_mut(0,34),7)
+    assert v[32] == 0.0
+    v[9] = -2100.0
+    gallery_motion(mut v.items.slice_mut(0,34),7)
+    assert v[32] == 1.0
+    v[9] = 2100.0
+    v[11] = 0.8
+    gallery_motion(mut v.items.slice_mut(0,34),7)
+    assert v[32] == 0.0
+}
+
+test "info settles monotonically both ways even after a fast flick" {
+    let v = Vec.filled<f32>(34,1.0)
+    for direction in 0..2 {
+        v[12] = 0.4
+        v[13] = direction.to_f32()
+        v[14] = if direction == 0 { -20.0 } else { 20.0 }
+        let last = v[12]
+        for i in 0..31 {
+            v[11] = i.to_f32()/30.0
+            gallery_motion(mut v.items.slice_mut(0,34),8)
+            assert motion_abs(v[22]-v[13]) <= motion_abs(last-v[13])
+            last = v[22]
+        }
+        assert last == v[13]
+    }
+}

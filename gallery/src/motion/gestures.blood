@@ -1,0 +1,44 @@
+namespace bn_host
+
+// Input: zoom, translations, scale factor, focal point relative to center,
+// drag delta, viewport and fitted content dimensions. Output: zoom and pan.
+priv fn clamp(value: f32, bound: f32) -> f32 {
+    if bound <= 0.0 { 0.0 } else if value < -bound { -bound } else if value > bound { bound } else { value }
+}
+
+@export("gallery_gesture")
+pub fn gallery_gesture(mut v: [f32]) -> u32 {
+    if v.len < 12 || v[0] <= 0.0 { return 0 }
+    let next = v[0] * v[3]
+    // During contact, let a corner travel to the centre. On release,
+    // settle to the fitted edges, preserving the pinch location.
+    let touching = v.len > 12 && v[12] > 0.0
+    let minimum: f32 = if touching { 0.75 } else { 1.0 }
+    let scale = if next < minimum { minimum } else if next > 8.0 { 8.0 } else { next }
+    let ratio = scale / v[0]
+    for i in 0..2 {
+        let focus = v[4 + i]
+        let pan = focus + (v[1 + i] - focus) * ratio + v[6 + i]
+        let extent = v[10 + i]*scale*0.5
+        let limit = if touching { extent } else { extent-v[8+i]*0.5 }
+        v[1+i] = if !touching && scale == 1.0 { 0.0 } else { clamp(pan,limit) }
+    }
+    v[0] = scale
+    1
+}
+
+@export("gallery_page")
+pub fn gallery_page(index: i32, count: i32, delta: i32, threshold: i32) -> i32 {
+    if threshold <= 0 || index < 0 || index >= count { return index }
+    if delta <= -threshold && index + 1 < count { return index + 1 }
+    if delta >= threshold && index > 0 { return index - 1 }
+    index
+}
+
+test "viewer clamps gestures" {
+    let v: Vec<f32> = [1.0,0.0,0.0,6.0,0.0,0.0,900.0,-900.0,400.0,800.0,400.0,200.0]
+    assert gallery_gesture(mut v.items.slice_mut(0,12)) == 1
+    assert v[0] == 6.0 && v[1] == 900.0 && v[2] == -200.0
+    assert gallery_page(0,3,150,100) == 0 && gallery_page(0,3,-150,100) == 1
+    assert gallery_page(2,3,-150,100) == 2
+}

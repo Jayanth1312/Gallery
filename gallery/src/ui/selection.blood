@@ -1,0 +1,79 @@
+namespace app
+
+pub fn grid_option(mut v: native.View<Msg>, key: str, label: str, theme: Theme) {
+    v.row(key,native.Style { height: 48.0, padding_x: 16.0, align: .Center, press_background: theme.divider }) { v =>
+        v.label(label)
+        v.on_press(.GridCommand(key.clone()))
+        v.text("label",label,native.Style { color: theme.ink, font_size: 16.0 })
+    }
+}
+
+pub fn selection_bars(mut v: native.View<Msg>, s: State, top: f32, bottom: f32, theme: Theme) {
+    let n = s.selected_count
+    let title = if n == 0 { "Select items" } else if n == 1 { "1 item selected" } else { "$n items selected" }
+    let bin = s.tab is .Bin
+    v.row("selection",native.Style { position: .Absolute, top, left: 0.0, right: 0.0, height: HEADER_HEIGHT,
+        padding_x: 12.0, align: .Center }) { v =>
+        if bin {
+            let all = n > 0 && n == s.item_count
+            for j in 0..3 {
+                if j == 1 {
+                    v.lines("title",title,1,native.Style { flex: 1.0, font_size: 17.0, text_align: .Center, color: theme.ink })
+                } else {
+                    let action = if j == 0 { "cancel" } else { "all" }
+                    let label = if j == 0 { "Cancel" } else if all { "Clear all" } else { "Select all" }
+                    v.col(action,native.Style { width: 78.0, height: 48.0, justify: .Center, align: .Center }) { v =>
+                        v.on_press(.GridCommand(action.clone()))
+                        v.text("label",label,native.Style { color: theme.accent, font_size: 15.0 })
+                    }
+                }
+            }
+        } else {
+            v.lines("title",title,1,native.Style { flex: 1.0, font_size: 23.0, weight: .Medium, color: theme.ink })
+            v.col("cancel",native.Style { radius: 20.0, padding_x: 14.0, height: 36.0, justify: .Center, background: theme.divider }) { v =>
+                v.on_press(.GridCommand("cancel"))
+                v.text("text","Cancel",native.Style { color: theme.ink, font_size: 15.0 })
+            }
+        }
+    }
+    let keys = ["share","star","delete","more","restore"]
+    let labels = ["Share",if s.all_liked { "Unfavourite" } else { "Favourite" },if bin { "Permanently delete" } else { "Delete" },"More","Restore"]
+    let paths = [SHARE_PATH,STAR_PATH,DELETE_PATH,"",RESTORE_PATH]
+    v.row("actions",native.Style { position: .Absolute, bottom, left: 0.0, right: 0.0, height: 68.0, background: theme.paper }) { v =>
+        for slot in 0..4 {
+            if bin && slot >= 2 { break }
+            let i = if !bin { slot } else if slot == 0 { 4 } else { 2 }
+            let key = keys[i]
+            let color = if n > 0 { theme.ink } else { theme.ink.fade(0.25) }
+            v.col(key,native.Style { flex: 1.0, align: .Center, justify: .Center, gap: 4.0, press_opacity: 0.5 }) { v =>
+                v.label(labels[i])
+                if n == 0 { v.disabled(true) }
+                else if i == 3 { v.on_press(.ToggleMenu(.More)) }
+                else if i == 2 && !s.system_prompt { v.on_press(.ToggleMenu(.Delete)) }
+                else { v.on_press(.GridCommand(key.clone())) }
+                if i == 3 { draw_more_icon(mut v,"icon",23.0,color) }
+                else if i == 1 && s.all_liked {
+                    solid_icon(mut v,"icon",STAR_PATH,23.0,color)
+                }
+                else { draw_stroke_icon(mut v,"icon",paths[i],23.0,1.65,color) }
+                v.text("label",labels[i],native.Style { font_size: 11.0, color })
+            }
+        }
+    }
+    if s.menu is .Delete {
+        viewer_panel(mut v,s,v.env.left+16.0,v.env.right+16.0,bottom+16.0)
+    } else if s.menu is .More {
+        v.col("dismiss",native.Style { position: .Absolute, top: 0.0, left: 0.0, right: 0.0, bottom: 0.0 }) { v =>
+            v.label("Dismiss menu")
+            v.on_press(.DismissMenu)
+        }
+        v.col("batch",native.Style { position: .Absolute, bottom: bottom+74.0, right: 14.0,
+            width: 204.0, radius: 16.0, background: theme.panel, padding_y: 4.0, overflow: .Hidden,
+            shadow_color: native.BLACK.fade(0.22), shadow_y: 3.0, shadow_blur: 14.0 }) { v =>
+            grid_option(mut v,"move","Move to folder",theme)
+            grid_option(mut v,"copy","Copy to folder",theme)
+            grid_option(mut v,"adjust","Adjust date & time",theme)
+            if !s.selected_video { grid_option(mut v,"pdf","Convert to PDF",theme) }
+        }
+    }
+}

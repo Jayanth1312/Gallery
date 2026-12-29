@@ -8,6 +8,16 @@ pub enum Msg {
     ChooseOption(i32)
     Back
     GridChanged(str)
+    CalendarPick(str)
+    GridCommand(str)
+    ViewerItemChanged(str)
+    ViewerAction(str)
+    CalendarDay(i32,i32)
+    MonthStep(i32)
+    ClockField(bool,str)
+    CalendarMenu(i32)
+    EditName(str)
+    EditTime(bool)
 }
 
 pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
@@ -25,23 +35,33 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.oldest = s.photos_oldest
             } else {
                 s.filters = FILTER_ALL
-                s.oldest = false
+                s.oldest = next is .Favourites && s.favourites_oldest
             }
             s.item_count = 0
             s.loading = true
         }
         .ToggleMenu(kind) => {
-            if !s.has_actions() { return }
+            if !s.has_actions() && !s.selecting { return }
             if s.menu == kind { s.menu = .None } else { s.menu = kind }
         }
         .DismissMenu => {
+            s.viewer_panel = ""
             s.menu = .None
         }
         .ChooseOption(option) => {
+            if s.overview() {
+                if option >= 100 && option <= 104 && s.folder_sort != option {
+                    s.folder_sort = option
+                    s.reset_seq += 1
+                }
+                s.menu = .None
+                return
+            }
             if option < 0 {
                 let next_oldest = option == OPT_OLDEST
                 if s.oldest != next_oldest {
                     s.oldest = next_oldest
+                    if s.tab is .Favourites { s.favourites_oldest = next_oldest }
                     if s.tab is .Photos && !s.in_folder() { s.photos_oldest = next_oldest }
                     s.reset_seq += 1
                 }
@@ -58,9 +78,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .Back => {
             if !(s.menu is .None) {
                 s.menu = .None
-            } else if s.in_folder() {
+            } else if s.selecting {
+                on(mut s,.GridCommand("cancel"),mut cmds)
+            } else if s.nested() {
                 s.folder = ""
-                s.tab = .Folders
+                s.tab = if s.viewer { .Photos } else { .Folders }
                 s.filters = FILTER_ALL
                 s.oldest = false
                 s.item_count = 0
@@ -73,9 +95,88 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.loading = true
             }
         }
+        .ViewerItemChanged(body) => {
+            let item = std.json.decode<ViewerItem>(body) catch { _ => return }
+            if item.token != s.media.token {
+                s.viewer_panel = ""
+                s.menu = .None
+            }
+            s.media = move item
+        }
+        .CalendarDay(month,day) => {
+            s.edit_month = month
+            s.view_month = month
+            s.edit_day = day
+        }
+        .EditTime(time) => {
+            s.editing_time = time
+            s.calendar_menu = 0
+        }
+        .ClockField(hour,value) => {
+            if hour { s.edit_hour = move value } else { s.edit_minute = move value }
+        }
+        .CalendarMenu(menu) => {
+            s.calendar_menu = if s.calendar_menu == menu { 0 } else { menu }
+        }
+        .EditName(name) => { s.edit_name = move name }
+        .MonthStep(step) => {
+            let next = s.view_month+step
+            if next < 1970*12 || next >= 2038*12 { return }
+            s.view_month = next
+            s.calendar_menu = 0
+        }
+        .ViewerAction(action) => {
+            if action == "album" && !s.media.trash && !s.media.folder_key.is_empty() {
+                s.folder = s.media.folder_key.clone()
+                s.tab = .Folders
+                s.menu = .None
+                s.loading = true
+                s.item_count = 0
+                return
+            }
+            if action == "adjust" && !s.media.trash {
+                s.edit_month = s.media.month
+                s.edit_day = s.media.day
+                s.edit_name = s.media.filename.clone()
+                s.view_month = if s.media.month < 1970*12 { 1970*12 } else if s.media.month >= 2038*12 { 2038*12-1 } else { s.media.month }
+                s.edit_hour = two_digits(s.media.minutes/60)
+                s.edit_minute = two_digits(s.media.minutes%60)
+                s.calendar_menu = 0
+                s.editing_time = false
+                s.viewer_panel = "adjust"
+                return
+            }
+            s.menu = .None
+            if action == "delete" && !s.media.system_prompt {
+                s.viewer_panel = move action
+                return
+            }
+            if action == "confirm_delete" && s.viewer_panel != "delete" { return }
+            s.viewer_panel = ""
+            s.viewer_action = move action
+            s.viewer_seq += 1
+        }
+        .CalendarPick(body) => {
+            let event = std.json.decode<GridEvent>(body) catch { _ => return }
+            on(mut s,.MonthStep(event.count.to_i32()),mut cmds)
+        }
+        .GridCommand(action) => {
+            s.menu = .None
+            s.grid_command = move action
+            s.command_seq += 1
+        }
         .GridChanged(body) => {
             let ev = std.json.decode<GridEvent>(body) catch { _ => return }
-            if ev.kind == "open_folder" {
+            if ev.kind == "selection" {
+                s.selecting = ev.count >= 0
+                s.selected_count = ev.count
+                s.system_prompt = ev.system_prompt
+                s.selected_video = ev.folder == "video"
+                s.all_liked = ev.loading
+                s.menu = .None
+            } else if ev.kind == "open_shortcut" && s.overview() && (ev.page == 2 || ev.page == 3) {
+                on(mut s, .SelectTab(tab_from_index(ev.page)), mut cmds)
+            } else if ev.kind == "open_folder" {
                 s.menu = .None
                 s.tab = .Folders
                 s.folder = move ev.folder
@@ -104,7 +205,7 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
 }
 
 pub fn draw(s: State, mut v: native.View<Msg>) {
-    draw_gallery(s, mut v)
+    if s.viewer { draw_viewer(s, mut v) } else { draw_gallery(s, mut v) }
 }
 
 priv fn open_gallery() -> native.Test<State, Msg> {
@@ -121,14 +222,14 @@ test "photos header and bottom bar render in Blood" {
     assert t.has("root/gallery/photos/header/more")
     assert t.has("root/gallery/photos/tabs/Photos")
     assert t.has("root/gallery/photos/tabs/Folders")
-    assert t.has("root/gallery/photos/tabs/Bin")
+    assert !t.has("root/gallery/photos/tabs/Bin")
 }
 
 test "tab switching and folder navigation update header and back stack" {
     let t = open_gallery()
     t.tap("root/gallery/photos/tabs/Folders")
     assert t.text("root/gallery/photos/header/titles/title") == "Folders"
-    assert !t.has("root/gallery/photos/header/sort")
+    assert t.has("root/gallery/photos/header/sort")
     t.view_event("root/gallery/photos/timeline", "onGalleryState", "{\"kind\":\"open_folder\",\"folder\":\"primary:DCIM/Camera/\"}")
     assert t.text("root/gallery/photos/header/titles/title") == "Camera"
     assert !t.has("root/gallery/photos/tabs")
@@ -141,7 +242,7 @@ test "tab switching and folder navigation update header and back stack" {
     assert t.text("root/gallery/photos/header/titles/title") == "Photos"
 }
 
-test "sort and filter menu updates mask and props sent to GalleryGrid" {
+test "sort and filter menu updates mask and props sent to MediaStoreBridge" {
     let t = open_gallery()
     t.tap("root/gallery/photos/header/sort")
     assert t.has("root/gallery/photos/menu_panel")
@@ -152,4 +253,212 @@ test "sort and filter menu updates mask and props sent to GalleryGrid" {
     assert !t.has("root/gallery/photos/menu_panel")
     assert t.prop("root/gallery/photos/timeline", "includePhotos") == "true"
     assert t.prop("root/gallery/photos/timeline", "includeVideos") == "true"
+}
+
+test "folder shortcuts, sorting and nested back" {
+    let t = open_gallery()
+    t.tap("root/gallery/photos/tabs/Folders")
+    t.tap("root/gallery/photos/header/sort")
+    t.tap("root/gallery/photos/menu_panel/opt_104")
+    assert t.prop("root/gallery/photos/timeline", "folderSort") == "104"
+    t.view_event("root/gallery/photos/timeline", "onGalleryState", "{\"kind\":\"open_shortcut\",\"page\":3}")
+    assert t.text("root/gallery/photos/header/titles/title") == "Favourites"
+    assert t.prop("root/gallery/photos/timeline", "onlyFavourites") == "true"
+    t.tap("root/gallery/photos/header/sort")
+    t.tap("root/gallery/photos/menu_panel/opt_-2")
+    assert t.prop("root/gallery/photos/timeline", "oldest") == "true"
+    t.back()
+    t.back()
+    t.view_event("root/gallery/photos/timeline", "onGalleryState", "{\"kind\":\"open_shortcut\",\"page\":2}")
+    assert !t.has("root/gallery/photos/tabs")
+    t.tap("root/gallery/photos/header/back")
+    assert t.text("root/gallery/photos/header/titles/title") == "Folders"
+}
+
+test "viewer overlays keep their actions while metadata changes" {
+    let env = native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0, top: 28.0, bottom: 24.0 }
+    let t = native.Test.open_in<State, Msg>(State { viewer: true }, env, draw, on)
+    assert t.has("viewer/bridge")
+    assert t.prop("","backgroundColor").is_empty()
+    assert !t.prop("viewer/header","backgroundColor").is_empty()
+    assert !t.prop("viewer/footer","backgroundColor").is_empty()
+    t.view_event("viewer/bridge","onViewerItem","{\"date\":\"Today\",\"clock\":\"14:30\",\"liked\":true}")
+    assert t.text("viewer/header/metadata/stamp/date") == "Today"
+    assert t.has("viewer/lens") && t.has("viewer/footer/actions/edit")
+    t.tap("viewer/lens")
+    assert t.prop("viewer/bridge","action") == "lens"
+    t.tap("viewer/footer/star")
+    assert t.prop("viewer/bridge","action") == "star"
+    t.tap("viewer/header/more")
+    assert t.has("viewer/options/pdf")
+    t.tap("viewer/options/rename")
+    assert t.prop("viewer/bridge","action") == "rename"
+    t.view_event("viewer/bridge","onViewerItem","{\"date\":\"Yesterday\",\"movie\":true}")
+    assert !t.has("viewer/lens") && t.has("viewer/footer/star")
+    assert t.text("viewer/header/metadata/stamp/date") == "Yesterday"
+    t.view_event("viewer/bridge","onViewerItem","{\"trash\":true}")
+    assert t.has("viewer/footer/actions/restore") && !t.has("viewer/footer/star")
+}
+
+test "viewer confirmation is cancelled when media changes" {
+    let env = native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0 }
+    let t = native.Test.open_in<State, Msg>(State { viewer: true }, env, draw, on)
+    t.tap("viewer/footer/actions/delete")
+    assert t.has("viewer/panel/buttons/confirm")
+    assert t.prop("viewer/bridge","seq") == "0"
+    t.view_event("viewer/bridge","onViewerItem","{\"token\":1}")
+    assert !t.has("viewer/panel")
+    t.tap("viewer/footer/info")
+    assert !t.has("viewer/panel") && t.prop("viewer/bridge","action") == "info"
+    t.tap("viewer/details/content/stamp/adjust")
+    assert t.has("viewer/calendar")
+    t.tap("viewer/calendar/bar/cancel")
+    t.tap("viewer/footer/actions/delete")
+    t.tap("viewer/panel/buttons/confirm")
+    assert t.prop("viewer/bridge","action") == "confirm_delete"
+}
+
+test "viewer matches gallery surfaces in both themes and keeps media uncovered" {
+    let light = native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0, top: 28.0, bottom: 24.0, dark: false }
+    let night = native.Env { dark: true, ..light }
+    let day = native.Test.open_in<State, Msg>(State { viewer: true }, light, draw, on)
+    let dark = native.Test.open_in<State, Msg>(State { viewer: true }, night, draw, on)
+    let gallery = open_gallery()
+    assert day.prop("","backgroundColor").is_empty() && dark.prop("","backgroundColor").is_empty()
+    assert day.prop("viewer/header","backgroundColor") == gallery.prop("root/gallery/photos/shade","backgroundColor")
+    assert day.prop("viewer/footer","backgroundColor") == day.prop("viewer/header","backgroundColor")
+    assert dark.prop("viewer/header","backgroundColor") == dark.prop("viewer/footer","backgroundColor")
+    assert day.prop("viewer/header","backgroundColor") != dark.prop("viewer/header","backgroundColor")
+    day.tap("viewer/header/more")
+    dark.tap("viewer/header/more")
+    assert day.prop("viewer/options","backgroundColor") != dark.prop("viewer/options","backgroundColor")
+}
+
+test "adjust selects leap day and sends the typed local time" {
+    let env = native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0 }
+    let t = native.Test.open_in<State, Msg>(State { viewer: true }, env, draw, on)
+    t.view_event("viewer/bridge","onViewerItem","{\"month\":24288,\"day\":31,\"minutes\":600}")
+    t.tap("viewer/details/content/stamp/adjust")
+    t.tap("viewer/calendar/body/card/month/next")
+    t.tap("viewer/calendar/body/card/week5/cell3")
+    t.tap("viewer/calendar/body/card/choice/time")
+    t.type_text("viewer/calendar/body/card/clock/minute","01")
+    t.tap("viewer/calendar/bar/done")
+    assert t.prop("viewer/bridge","action") == "date/24289/29/601"
+    assert !t.has("viewer/calendar")
+}
+
+test "viewer album back keeps the item and files uses a separate action" {
+    let t = native.Test.open_in<State, Msg>(State { viewer: true }, native.Env { platform: .Android, width: 360.0, height: 800.0 }, draw, on)
+    t.view_event("viewer/bridge","onViewerItem","{\"token\":5,\"filename\":\"A.jpg\",\"album\":\"Download\",\"folder_key\":\"external_primary:Download/\",\"iso\":\"216\"}")
+    assert t.has("viewer/details/content/settings/iso")
+    t.tap("viewer/details/content/files")
+    assert t.prop("viewer/bridge","action") == "files"
+    t.tap("viewer/details/content/album")
+    assert t.prop("viewer/album/timeline","folder") == "external_primary:Download/"
+    t.tap("viewer/album/header/back")
+    assert !t.has("viewer/album")
+    assert t.text("viewer/details/content/stamp/filename") == "A.jpg"
+}
+
+test "calendar menus browse without committing and invalid time blocks Done" {
+    let t = native.Test.open_in<State, Msg>(State { viewer: true }, native.Env { platform: .Android, width: 360.0, height: 800.0 }, draw, on)
+    t.view_event("viewer/bridge","onViewerItem","{\"month\":24323,\"day\":19,\"minutes\":446}")
+    t.tap("viewer/details/content/stamp/adjust")
+    t.tap("viewer/calendar/body/card/month/years")
+    assert t.has("viewer/calendar/body/card/yearList")
+    t.view_event("viewer/calendar/body/card/yearList","onCalendarPick","{\"count\":12}")
+    t.tap("viewer/calendar/body/card/month/months")
+    t.view_event("viewer/calendar/body/card/monthList","onCalendarPick","{\"count\":-11}")
+    assert t.text("viewer/calendar/body/card/month/years/value") == "2027"
+    assert t.text("viewer/calendar/body/card/choice/date/value") == "19 December 2026"
+    t.tap("viewer/calendar/body/card/week1/cell0")
+    assert t.text("viewer/calendar/body/card/choice/date/value") == "28 December 2026"
+    t.tap("viewer/calendar/body/card/choice/time")
+    t.type_text("viewer/calendar/body/card/clock/hour","24")
+    assert !t.has("viewer/calendar/bar/done")
+    t.type_text("viewer/calendar/body/card/clock/hour","23")
+    assert t.has("viewer/calendar/bar/done")
+    t.tap("viewer/calendar/bar/cancel")
+    assert t.prop("viewer/bridge","seq") == "0"
+}
+
+test "adjust sends a renamed file only on Done" {
+    let t = native.Test.open_in<State, Msg>(State { viewer: true }, native.Env { platform: .Android, width: 360.0, height: 800.0 }, draw, on)
+    t.view_event("viewer/bridge","onViewerItem","{\"filename\":\"Photo.jpg\",\"month\":24323,\"day\":19,\"minutes\":446}")
+    t.tap("viewer/details/content/stamp/adjust")
+    t.type_text("viewer/calendar/body/fileCard/name","New photo.jpg")
+    assert t.prop("viewer/bridge","seq") == "0"
+    t.tap("viewer/calendar/bar/done")
+    assert t.prop("viewer/bridge","action") == "date/24323/19/446/New photo.jpg"
+}
+
+test "selection replaces navigation and routes actions and back" {
+    let t = open_gallery()
+    t.tap("root/gallery/photos/header/more")
+    t.tap("root/gallery/photos/menu_panel/select")
+    assert t.prop("root/gallery/photos/timeline","command") == "select"
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":0}")
+    assert t.text("root/gallery/photos/selection/title") == "Select items"
+    assert !t.has("root/gallery/photos/tabs")
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":2,\"loading\":true}")
+    assert t.text("root/gallery/photos/selection/title") == "2 items selected"
+    assert t.text("root/gallery/photos/actions/star/label") == "Unfavourite"
+    assert !t.has("root/gallery/photos/actions/create")
+    t.tap("root/gallery/photos/actions/delete")
+    assert t.text("root/gallery/photos/panel/content/title") == "Delete 2 items?"
+    t.tap("root/gallery/photos/panel/buttons/cancel")
+    t.tap("root/gallery/photos/actions/more")
+    assert t.has("root/gallery/photos/batch/pdf")
+    t.back()
+    assert !t.has("root/gallery/photos/batch")
+    t.tap("root/gallery/photos/actions/share")
+    assert t.prop("root/gallery/photos/timeline","command") == "share"
+    t.back()
+    assert t.prop("root/gallery/photos/timeline","command") == "cancel"
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":-1}")
+    t.tap("root/gallery/photos/tabs/Folders")
+    t.tap("root/gallery/photos/header/more")
+    t.tap("root/gallery/photos/menu_panel/settings")
+    assert t.prop("root/gallery/photos/timeline","command") == "settings"
+}
+
+test "Android requests replace Gallery confirmation when required" {
+    let t = open_gallery()
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":1,\"system_prompt\":true}")
+    t.tap("root/gallery/photos/actions/delete")
+    assert !t.has("root/gallery/photos/panel")
+    assert t.prop("root/gallery/photos/timeline","command") == "delete"
+    let viewer = native.Test.open_in<State,Msg>(State { viewer: true },native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0 },draw,on)
+    viewer.view_event("viewer/bridge","onViewerItem","{\"system_prompt\":true}")
+    viewer.tap("viewer/footer/actions/delete")
+    assert !viewer.has("viewer/panel")
+    assert viewer.prop("viewer/bridge","action") == "delete"
+}
+
+test "Bin selection offers only restore and permanent deletion" {
+    let t = open_gallery()
+    t.tap("root/gallery/photos/tabs/Folders")
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"open_shortcut\",\"page\":2}")
+    t.tap("root/gallery/photos/header/select")
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"count\",\"count\":17}")
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":2}")
+    t.tap("root/gallery/photos/selection/all")
+    assert t.prop("root/gallery/photos/timeline","command") == "all"
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":17}")
+    assert t.text("root/gallery/photos/selection/all/label") == "Clear all"
+    assert !t.has("root/gallery/photos/actions/share")
+    t.tap("root/gallery/photos/actions/delete")
+    assert t.has("root/gallery/photos/panel/buttons/confirm")
+    t.tap("root/gallery/photos/panel/buttons/cancel")
+    t.tap("root/gallery/photos/actions/restore")
+    assert t.prop("root/gallery/photos/timeline","command") == "restore"
+}
+
+test "capture action only shown for playable media outside Bin" {
+    let t = native.Test.open_in<State,Msg>(State { viewer: true },native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0 },draw,on)
+    assert !t.has("viewer/header/capture")
+    t.view_event("viewer/bridge","onViewerItem","{\"movie\":true}")
+    t.tap("viewer/header/capture")
+    assert t.prop("viewer/bridge","action") == "capture"
 }

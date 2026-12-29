@@ -7,17 +7,43 @@ function Update-GalleryHost($file, $anchor, $replacement) {
     if (!$source.Contains($anchor)) { throw "Missing Plasma hook $anchor" }
     $source.Replace($anchor,$replacement) | Set-Content $file
 }
-Update-GalleryHost ./java/Renderer.java 'case "ExpoVideo": return new Film(n);' 'case "GalleryGrid":
-                GalleryGrid grid = ((MainActivity)context).gallery;
+# Keep both the viewer controls and the underlying timeline anchored during bar animations.
+Update-GalleryHost ./java/Engine.java 'Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());' 'Insets safe = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());'
+Update-GalleryHost ./java/Engine.java 'top = insets.getSystemWindowInsetTop();' 'top = insets.getStableInsetTop();'
+Update-GalleryHost ./java/Engine.java 'private native long open(ByteBuffer out);' 'private native long open(ByteBuffer out);
+    private native long openViewer(ByteBuffer out);'
+Update-GalleryHost ./java/Engine.java 'Engine(Runnable onTrap) {' 'Engine(Runnable onTrap) { this(onTrap,false); }
+    Engine(Runnable onTrap, boolean viewer) {'
+Update-GalleryHost ./java/Engine.java 'if (open(output) == 0)' 'if ((viewer ? openViewer(output) : open(output)) == 0)'
+Update-GalleryHost ./java/Renderer.java 'view.setOnTouchListener((v,e) -> touch(n,e));' 'view.setOnTouchListener((v,e) -> {
+            if (root instanceof AndroidActions && v.getContentDescription() == null) return false;
+            return touch(n,e);
+        });'
+Update-GalleryHost ./java/Renderer.java 'case "ExpoVideo": return new Film(n);' 'case "CalendarPicker": return ((AndroidActions)root).calendarPicker(
+                Boolean.TRUE.equals(n.props.get("years")),num(n,"positionIndex",0),
+                step -> send(n,"topCalendarPick","count",step));
+            case "ViewerLayer": return ((AndroidActions)root).layer(str(n,"name"));
+            case "ViewerBridge": return new View(context);
+            case "ExpoVideo": return new Film(n);'
+Update-GalleryHost ./java/Renderer.java 'appearance(n,v);' 'appearance(n,v);
+        if (root instanceof AndroidActions && v instanceof ScrollView && n.props.containsKey("backgroundColor") && dp(n,"borderRadius",0)>0) {
+            v.setElevation(px(5));
+            v.setClipToOutline(true);
+        }
+        if ("ViewerBridge".equals(n.kind)) ((AndroidActions)root).connect(n.id,num(n,"seq",0),str(n,"action"),Boolean.TRUE.equals(n.props.get("blocked")));'
+Update-GalleryHost ./java/Renderer.java 'case "ExpoVideo": return new Film(n);' 'case "MediaStoreBridge":
+                MediaStoreBridge grid = context instanceof VideoBridge ? ((VideoBridge)context).openAlbum() : ((MainActivity)context).gallery;
                 grid.listener = (kind, page, folder, count, loading) ->
-                    send(n, "topGalleryState", "kind", kind, "page", page, "folder", folder, "count", count, "loading", loading);
-                grid.notifyInitialState();
+                    send(n, "topGalleryState", "kind", kind, "page", page, "folder", folder, "count", count, "loading", loading, "system_prompt", grid.systemPrompt);
+                if (context instanceof MainActivity) grid.notifyInitialState();
+                else grid.announceAlbum();
                 return grid;
             case "ExpoVideo": return new Film(n);'
 Update-GalleryHost ./java/Renderer.java '((Film)v).load(str(n,"player"));' '((Film)v).load(str(n,"player"));
-        } else if (v instanceof GalleryGrid) {
-            ((GalleryGrid)v).sync(
+        } else if (v instanceof MediaStoreBridge) {
+            ((MediaStoreBridge)v).sync(
                 num(n,"page",0),
+                num(n,"folderSort",100),
                 str(n,"folder"),
                 Boolean.TRUE.equals(props.get("oldest")),
                 !Boolean.FALSE.equals(props.get("includePhotos")),
@@ -30,26 +56,41 @@ Update-GalleryHost ./java/Renderer.java '((Film)v).load(str(n,"player"));' '((Fi
                 Boolean.TRUE.equals(props.get("dark")),
                 num(n,"resetSeq",0),
                 num(n,"topSeq",0)
-            );'
+            );
+            ((MediaStoreBridge)v).command(num(n,"commandSeq",0),str(n,"command"));'
 Update-GalleryHost ./java/Renderer.java '                paint.setStyle(Paint.Style.FILL);' '                if (child.props.containsKey("fillRule") && num(child,"fillRule",1) == 0) path.setFillType(Path.FillType.EVEN_ODD);
                 paint.setStyle(Paint.Style.FILL);'
 Update-GalleryHost ./java/Renderer.java 'float x=0,y=0,cx=0,cy=0;' 'float x=0,y=0,cx=0,cy=0,sx=0,sy=0;'
 Update-GalleryHost ./java/Renderer.java "if (op=='Z' || op=='z') { out.close(); continue; }" "if (op=='Z' || op=='z') { out.close(); x=sx; y=sy; cx=sx; cy=sy; continue; }"
 Update-GalleryHost ./java/Renderer.java "if(upper=='M') { out.moveTo(endX,endY); op=relative?'l':'L'; }" "if(upper=='M') { out.moveTo(endX,endY); sx=endX; sy=endY; op=relative?'l':'L'; }"
 Update-GalleryHost ./java/MainActivity.java 'private Engine engine;' 'private Engine engine;
-    GalleryGrid gallery;'
-Update-GalleryHost ./java/MainActivity.java 'renderer = new Renderer(root,engine);' 'gallery = new GalleryGrid(this);
+    MediaStoreBridge gallery;'
+Update-GalleryHost ./java/MainActivity.java 'renderer = new Renderer(root,engine);' 'gallery = new MediaStoreBridge(this);
         renderer = new Renderer(root,engine);'
-Update-GalleryHost ./java/MainActivity.java 'devices.onRequestPermissionsResult(request,names,results);' 'if (request == GalleryGrid.ACCESS) { gallery.refresh(); return; }
+Update-GalleryHost ./java/MainActivity.java 'devices.onRequestPermissionsResult(request,names,results);' 'if (request == MediaStoreBridge.ACCESS) { gallery.refresh(); return; }
         devices.onRequestPermissionsResult(request,names,results);'
+Update-GalleryHost ./java/MainActivity.java 'pickers.onActivityResult(request,result,data);' 'if (gallery != null && gallery.selectionResult(request,result,data)) return;
+        if (request == MediaStoreBridge.VIEWER) {
+            if (result == RESULT_OK && gallery != null) gallery.viewerResult(data);
+            return;
+        }
+        pickers.onActivityResult(request,result,data);'
 Update-GalleryHost ./java/MainActivity.java 'super.onStart();' 'super.onStart();
-        gallery.refresh();'
+        if (gallery != null) gallery.resumeScreen();'
 Update-GalleryHost ./java/MainActivity.java 'protected void onDestroy() {' 'protected void onDestroy() {
         if (gallery == null) { super.onDestroy(); return; }
         gallery.close();'
-Update-GalleryHost ./java/MainActivity.java 'super.onStop();' 'gallery.savePosition();
+Update-GalleryHost ./java/MainActivity.java 'super.onStop();' 'if (gallery != null) {
+            gallery.savePosition();
+            gallery.stopWatchingScreen();
+        }
         super.onStop();'
-Update-GalleryHost ./java/MainActivity.java 'protected void onStop() {' 'protected void onPause() {
+Update-GalleryHost ./java/MainActivity.java 'protected void onStop() {' 'public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (gallery != null) gallery.trimMemory(level);
+    }
+
+    protected void onPause() {
         if (gallery != null) gallery.savePosition();
         super.onPause();
     }
@@ -65,9 +106,24 @@ Update-GalleryHost ./java/MainActivity.java 'super.onCreate(saved);' 'super.onCr
             return;
         }'
 $manifest = $manifest -replace '<uses-permission[^>]+/>','' -replace 'android:minSdkVersion="28"','android:minSdkVersion="29"'
-$manifest = $manifest.Replace('<application ', '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+$manifest = $manifest.Replace('<application ', '<uses-permission android:name="android.permission.MANAGE_MEDIA"/>
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
   <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
   <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
   <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
-  <application android:icon="@mipmap/gallery" android:roundIcon="@mipmap/gallery" ').Replace('<activity android:name=".MainActivity"', '<activity android:name="dev.bloodnative.tour.ViewerActivity" android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"/>
+  <application android:icon="@mipmap/gallery" android:roundIcon="@mipmap/gallery" ').Replace('<activity android:name=".MainActivity"', '<activity android:name="dev.bloodnative.tour.VideoBridge" android:exported="false" android:theme="@style/GalleryViewer"/>
     <activity android:name=".MainActivity" android:launchMode="singleTop"')
+
+Update-GalleryHost ./java/Renderer.java 'View view = views.remove(id);' 'View view = views.remove(id);
+        if (view instanceof MediaStoreBridge && root instanceof AndroidActions)
+            ((VideoBridge)root.getContext()).closeAlbum((MediaStoreBridge)view);'
+
+Update-GalleryHost ./java/Renderer.java ': field.plainInput;' ': "number-pad".equals(str(n,"keyboardType")) ? InputType.TYPE_CLASS_NUMBER : field.plainInput;'
+
+Update-GalleryHost ./java/Renderer.java 'field.setHint(str(n,"placeholder"));' 'field.setHint(str(n,"placeholder"));
+                if (root instanceof AndroidActions) field.setSelectAllOnFocus(true);'
+
+# Let the dropdown take its own vertical drags before the calendar body intercepts.
+Update-GalleryHost ./java/Renderer.java 'boolean handled = super.onInterceptTouchEvent(e);' 'if (e.getActionMasked()==MotionEvent.ACTION_DOWN && Boolean.TRUE.equals(getTag()))
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                boolean handled = super.onInterceptTouchEvent(e);'

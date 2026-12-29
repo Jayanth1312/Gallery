@@ -20,18 +20,19 @@ pub const HEADER_HEIGHT: f32 = 52.0
 pub const BAR_HEIGHT: f32 = 64.0
 
 @derive(Copy, Eq, std.Json)
-pub enum Tab { Photos, Folders, Bin }
+pub enum Tab { Photos, Folders, Bin, Favourites }
 
 pub fn Tab.index(t: Tab) -> u32 {
     match t {
         .Photos => 0
         .Folders => 1
         .Bin => 2
+        .Favourites => 3
     }
 }
 
 pub fn tab_from_index(index: i64) -> Tab {
-    if index == 1 { .Folders } else if index == 2 { .Bin } else { .Photos }
+    if index == 1 { .Folders } else if index == 2 { .Bin } else if index == 3 { .Favourites } else { .Photos }
 }
 
 pub fn Tab.title(t: Tab) -> str {
@@ -39,11 +40,12 @@ pub fn Tab.title(t: Tab) -> str {
         .Photos => "Photos"
         .Folders => "Folders"
         .Bin => "Bin"
+        .Favourites => "Favourites"
     }
 }
 
 @derive(Copy, Eq, std.Json)
-pub enum MenuKind { None, Sort, More }
+pub enum MenuKind { None, Sort, More, Delete }
 
 @derive(Eq, std.Json)
 pub struct MenuItem {
@@ -170,6 +172,7 @@ pub fn item_count_label(count: i64, loading: bool) -> str {
 
 @derive(Eq, std.Json)
 pub struct GridEvent {
+    pub system_prompt: bool = false
     pub kind: str = ""
     pub page: i64 = 0
     pub folder: str = ""
@@ -178,14 +181,65 @@ pub struct GridEvent {
 }
 
 @derive(Eq, std.Json)
+pub struct ViewerItem {
+    pub system_prompt: bool = false
+    pub folder_key: str = ""
+    pub iso: str = ""
+    pub lens_mm: str = ""
+    pub exposure: str = ""
+    pub aperture: str = ""
+    pub bias: str = ""
+    pub flash: i32 = -1
+    pub today_month: i32 = 0
+    pub today_day: i32 = 0
+    pub month: i32 = 24312
+    pub day: i32 = 1
+    pub minutes: i32 = 0
+    pub token: i64 = 0
+    pub filename: str = ""
+    pub camera: str = ""
+    pub dimensions: str = ""
+    pub location: str = ""
+    pub storage: str = ""
+    pub album: str = ""
+    pub date: str = ""
+    pub clock: str = ""
+    pub liked: bool = false
+    pub movie: bool = false
+    pub trash: bool = false
+}
+
+@derive(Eq, std.Json)
 pub struct State {
+    pub system_prompt: bool = false
+    pub viewer: bool = false
+    pub media: ViewerItem = ViewerItem {}
+    pub edit_month: i32 = 0
+    pub edit_day: i32 = 1
+    pub edit_hour: str = ""
+    pub edit_minute: str = ""
+    pub view_month: i32 = 0
+    pub calendar_menu: i32 = 0
+    pub edit_name: str = ""
+    pub editing_time: bool = false
+    pub viewer_panel: str = ""
+    pub viewer_action: str = ""
+    pub viewer_seq: u32 = 0
     pub tab: Tab = .Photos
     pub folder: str = ""
     pub filters: u32 = 0
     pub photos_filters: u32 = 0
     pub oldest: bool = false
+    pub folder_sort: i32 = 100
+    pub favourites_oldest: bool = false
     pub photos_oldest: bool = false
     pub menu: MenuKind = .None
+    pub selecting: bool = false
+    pub selected_count: i64 = 0
+    pub selected_video: bool = false
+    pub all_liked: bool = false
+    pub command_seq: i32 = 0
+    pub grid_command: str = ""
     pub item_count: i64 = 0
     pub loading: bool = true
     pub reset_seq: u32 = 0
@@ -194,20 +248,32 @@ pub struct State {
 
 pub fn State.in_folder(s: State) -> bool { !s.folder.is_empty() }
 
-pub fn State.has_actions(s: State) -> bool { s.tab is .Photos || s.in_folder() }
+pub fn State.overview(s: State) -> bool { s.tab is .Folders && !s.in_folder() }
+pub fn State.nested(s: State) -> bool { s.in_folder() || s.tab is .Bin || s.tab is .Favourites }
+pub fn State.has_actions(s: State) -> bool { !(s.tab is .Bin) }
+
+pub fn folder_options() -> Vec<MenuItem> {
+    [
+        MenuItem { option: 100, label: "Recent" },
+        MenuItem { option: 101, label: "Name (A-Z)" },
+        MenuItem { option: 102, label: "Name (Z-A)" },
+        MenuItem { option: 103, label: "Modified" },
+        MenuItem { option: 104, label: "Size" },
+    ]
+}
 
 pub fn State.heading(s: State) -> str {
     if s.in_folder() { folder_name(s.folder) } else { s.tab.title() }
 }
 
 pub fn State.can_back(s: State) -> bool {
-    !(s.menu is .None) || s.in_folder() || !(s.tab is .Photos)
+    s.selecting || !(s.menu is .None) || s.in_folder() || !(s.tab is .Photos)
 }
 
 pub fn State.grid_props(s: State, header_height: f32, footer_height: f32, dark: bool) -> str {
     let include_photos = (s.filters & FILTER_VIDEO) == 0
     let include_videos = (s.filters & FILTER_PHOTO) == 0
-    let only_favourites = (s.filters & FILTER_FAVOURITES) != 0
+    let only_favourites = s.tab is .Favourites || (s.filters & FILTER_FAVOURITES) != 0
     let only_captures = (s.filters & FILTER_CAPTURES) != 0
     let hide_customised = (s.filters & FILTER_STANDARD) != 0
     let folder = std.json.encode(s.folder)
@@ -215,6 +281,9 @@ pub fn State.grid_props(s: State, header_height: f32, footer_height: f32, dark: 
     let oldest = s.oldest
     let reset = s.reset_seq
     let top_seq = s.top_seq
+    let folder_sort = s.folder_sort
     let filters = s.filters
-    "{\"page\":$page,\"folder\":$folder,\"filters\":$filters,\"oldest\":$oldest,\"includePhotos\":$include_photos,\"includeVideos\":$include_videos,\"onlyFavourites\":$only_favourites,\"onlyCaptures\":$only_captures,\"hideCustomised\":$hide_customised,\"headerHeight\":$header_height,\"footerHeight\":$footer_height,\"dark\":$dark,\"resetSeq\":$reset,\"topSeq\":$top_seq}"
+    let command = std.json.encode(s.grid_command)
+    let seq = s.command_seq
+    "{\"command\":$command,\"commandSeq\":$seq,\"page\":$page,\"folderSort\":$folder_sort,\"folder\":$folder,\"filters\":$filters,\"oldest\":$oldest,\"includePhotos\":$include_photos,\"includeVideos\":$include_videos,\"onlyFavourites\":$only_favourites,\"onlyCaptures\":$only_captures,\"hideCustomised\":$hide_customised,\"headerHeight\":$header_height,\"footerHeight\":$footer_height,\"dark\":$dark,\"resetSeq\":$reset,\"topSeq\":$top_seq}"
 }

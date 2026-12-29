@@ -1,31 +1,41 @@
 namespace app
 
 pub fn draw_gallery(s: State, mut v: native.View<Msg>) {
-    let top = v.env.top
     let bottom = v.env.bottom
     let theme = theme_for(v.env.dark)
-    let header_height = top + HEADER_HEIGHT
-    let footer_height = if s.in_folder() { 8.0 } else { BAR_HEIGHT }
-    let grid_props = s.grid_props(header_height, footer_height, theme.dark)
-
     v.stack("root") { v =>
         v.screen("gallery", native.Screen { header: false, background: theme.paper }) { v =>
             v.col("photos", native.Style { flex: 1.0, padding_bottom: bottom, background: theme.paper }) { v =>
-                v.native("timeline", "GalleryGrid", grid_props, native.Style { flex: 1.0 }) { v =>
-                    v.on_event("onGalleryState") { move e => .GridChanged(e.body.clone()) }
-                }
-                draw_shade(mut v, header_height, theme)
-                draw_header(mut v, s, top, theme)
-                if !s.in_folder() {
-                    draw_bottom_bar(mut v, s, bottom, theme)
-                }
-                if !(s.menu is .None) {
-                    draw_menu_overlay(mut v, s, header_height, theme)
-                }
+                gallery_content(mut v,s)
             }
             if s.can_back() {
                 v.on_back(.Back)
             }
         }
+    }
+}
+
+pub fn gallery_content(mut v: native.View<Msg>, s: State) {
+    let top = v.env.top
+    let bottom = v.env.bottom
+    let theme = theme_for(v.env.dark)
+    let header_height = top + HEADER_HEIGHT
+    let footer_height = if s.nested() && !s.selecting { 20.0 } else { BAR_HEIGHT + 20.0 }
+    let grid_props = s.grid_props(header_height + 8.0, footer_height, theme.dark)
+
+    v.native("timeline", "MediaStoreBridge", grid_props, native.Style { flex: 1.0 }) { v =>
+        v.on_event("onGalleryState") { move e => .GridChanged(e.body.clone()) }
+    }
+    draw_shade(mut v, header_height, theme)
+    if s.selecting {
+        selection_bars(mut v,s,top,bottom,theme)
+        return
+    }
+    draw_header(mut v, s, top, theme)
+    if !s.nested() {
+        draw_bottom_bar(mut v, s, bottom, theme)
+    }
+    if !(s.menu is .None) {
+        draw_menu_overlay(mut v, s, header_height, theme)
     }
 }

@@ -1,0 +1,57 @@
+namespace bn_host
+
+// Local preferences are sorted pairs (signed media ID, explicit 0/1).
+// Missing IDs retain the system flag. Apply once per cursor, never per tile.
+@export("gallery_stars")
+pub fn gallery_stars(mut records: [i64], pairs: [i64]) {
+    for i in 0..records.len / 6 {
+        let at = i * 6
+        let id = records[at]
+        let lo: u64 = 0
+        let hi = pairs.len / 2
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if pairs[mid * 2] < id { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < pairs.len / 2 && pairs[lo * 2] == id {
+            records[at + 4] = (records[at + 4] & ~8) | (pairs[lo * 2 + 1] * 8)
+        }
+    }
+}
+
+// Update an existing pair or insert a new one into the reserved final slot.
+@export("gallery_star_set")
+pub fn gallery_star_set(mut pairs: [i64], id: i64, value: i32) -> i32 {
+    if pairs.len < 2 { return 0 }
+    let end = pairs.len - 2
+    let i: u64 = 0
+    while i < end && pairs[i] < id { i += 2 }
+    let used = end
+    if i == end || pairs[i] != id {
+        let j = end
+        while j > i {
+            pairs[j] = pairs[j-2]
+            pairs[j+1] = pairs[j-1]
+            j -= 2
+        }
+        used += 2
+    }
+    pairs[i] = id
+    pairs[i+1] = value.to_i64()
+    used.to_i32()
+}
+
+test "star insertion and explicit unstar preserve signed order" {
+    let prefs: Vec<i64> = [-5,0,7,1,0,0]
+    assert gallery_star_set(mut prefs.items.slice_mut(0,6),7,0) == 4
+    assert prefs[3] == 0
+    assert gallery_star_set(mut prefs.items.slice_mut(0,6),-7,1) == 6
+    assert prefs[0] == -7 && prefs[1] == 1 && prefs[2] == -5 && prefs[4] == 7
+}
+
+test "stars preserve media type, other filters and untouched system favourites" {
+    let data: Vec<i64> = [-7,0,0,0,18,0, 7,0,0,0,25,0, 8,0,0,0,9,0]
+    let pairs: Vec<i64> = [-7,1, 7,0]
+    gallery_stars(mut data.items.slice_mut(0,18),pairs.view_of())
+    assert data[4] == 26 && data[10] == 17 && data[16] == 9
+}

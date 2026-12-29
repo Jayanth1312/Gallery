@@ -18,16 +18,39 @@ New-Item -ItemType Directory -Force $lib | Out-Null
 Set-Location $out
 New-Item -ItemType Directory -Force ./classes,./assets,./project/.blood-native,./layout | Out-Null
 Copy-Item "$root/blood-native/standalone/layout/src","$root/blood-native/standalone/layout/workspace.blood" ./layout -Recurse -Force
-Copy-Item "$root/$App/src" ./project -Recurse -Force
+if ($App -eq 'gallery') {
+    # UI files belong to app. Native exports compile in the host package.
+    New-Item -ItemType Directory -Force ./project/src | Out-Null
+    Copy-Item "$root/gallery/src/*.blood" ./project/src -Force
+    Copy-Item "$root/gallery/src/ui" ./project/src -Recurse -Force
+} else {
+    Copy-Item "$root/$App/src" ./project -Recurse -Force
+}
 Copy-Item "$root/blood-native/blood/native","$root/blood-native/standalone/host" ./project/.blood-native -Recurse -Force
 'Workspace { members: ["src", ".blood-native/native", ".blood-native/host"], toolchain: "0.0.25" }' | Set-Content ./project/workspace.blood
 Set-Location ./project
+$galleryBridge = @()
+if ($App -eq 'gallery') {
+    Copy-Item "$root/gallery/src/media/*.blood","$root/gallery/src/motion/*.blood" ./.blood-native/host -Force
+    $hostFile = './.blood-native/host/host.blood'
+    $hostSource = Get-Content $hostFile -Raw
+    $start = $hostSource.IndexOf('@export("bn_open")')
+    $end = $hostSource.IndexOf('@export("bn_step")')
+    $viewerOpen = $hostSource.Substring($start,$end-$start).Replace('bn_open','gallery_viewer_open').Replace('pub fn open(', 'pub fn viewer_open(').Replace('app.State {}','app.State { viewer: true }')
+    if (!$viewerOpen.Contains('viewer: true')) { throw 'Missing viewer entry hook' }
+    Add-Content $hostFile $viewerOpen
+    $package = './.blood-native/host/package.blood'
+    $source = Get-Content $package -Raw
+    if (!$source.Contains('"bn_wave"')) { throw 'Missing Blood host export hook' }
+    $source.Replace('"bn_wave"', '"bn_wave", "gallery_index", "gallery_append", "gallery_offsets", "gallery_budget", "gallery_gesture", "gallery_page", "gallery_retention", "gallery_previews", "gallery_fit", "gallery_changes", "gallery_stars", "gallery_row", "gallery_evict", "gallery_folders", "gallery_patch", "gallery_star_set", "gallery_motion", "gallery_viewer_open"') | Set-Content $package
+    $galleryBridge = @("$root/gallery/host/media.c")
+}
 blood check app
 blood build bn_host --release --emit cdylib --target android-arm64 -o "$lib/libbloodapp.so"
 Set-Location ../layout
 blood build layout --release --rt-prefix bnl --emit cdylib --target android-arm64 -o "$lib/liblayout.so"
 Set-Location "$root/blood-native"
-& "$bin/clang.exe" --target=aarch64-linux-android28 -Ipackages/blood-native/ios -Istandalone/layout -O2 -fPIC -shared '-Wl,-z,max-page-size=16384' standalone/android/bridge.c standalone/layout/adapter.c '-Wl,--no-undefined' "-L$lib" -lbloodapp -llayout -lm -llog -o "$lib/libbloodnative.so"
+& "$bin/clang.exe" --target=aarch64-linux-android28 -Ipackages/blood-native/ios -Istandalone/layout -O2 -fPIC -shared '-Wl,-z,max-page-size=16384' standalone/android/bridge.c standalone/layout/adapter.c @galleryBridge '-Wl,--no-undefined' "-L$lib" -lbloodapp -llayout -lm -llog -o "$lib/libbloodnative.so"
 Set-Location $out
 Copy-Item "$android/ZXing-LICENSE.txt" ./assets
 python "$root/blood-native/standalone/package.py" android "$root/$App" $out
@@ -45,8 +68,10 @@ $sources = (Get-ChildItem "$sourceDir/*.java").FullName
 if ($App -eq 'gallery') { $sources += "$out/generated/dev/bloodnative/tour/R.java" }
 $javacArgs = @('--release','11','-encoding','UTF-8')
 if ($Release) { $javacArgs += '-g:none' }
-javac @javacArgs -classpath "$platform;$jar" -d ./classes $sources
-jar cf ./host.jar -C ./classes .
+$classDir = if ($App -eq 'gallery') { './bridge-classes' } else { './classes' }
+New-Item -ItemType Directory -Force $classDir | Out-Null
+javac @javacArgs -classpath "$platform;$jar" -d $classDir $sources
+jar cf ./host.jar -C $classDir .
 $d8Args = @('--min-api','28','--lib',$platform,'--output','./apk')
 if ($Release) { $d8Args += '--release' }
 & "$tools/d8.bat" @d8Args $jar ./host.jar

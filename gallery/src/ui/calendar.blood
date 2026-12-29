@@ -1,0 +1,184 @@
+namespace app
+
+pub fn month_days(serial: i32) -> i32 {
+    let y = serial/12
+    let m = serial%12+1
+    if m == 2 {
+        if y%4 == 0 && (y%100 != 0 || y%400 == 0) { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+}
+
+priv fn monday_offset(serial: i32) -> i32 {
+    let y = serial/12-1
+    let days = y*365+y/4-y/100+y/400
+    for i in 0..12 {
+        if i.to_i32() < serial%12 { days += month_days(serial/12*12+i.to_i32()) }
+    }
+    days%7
+}
+
+pub fn two_digits(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn clock_number(value: str, limit: i32) -> i32 {
+    if value.is_empty() || value.len() > 2 { return -1 }
+    let result: i32 = 0
+    let digits = ["0","1","2","3","4","5","6","7","8","9"]
+    for i in 0..value.len() {
+        let n: i32 = -1
+        for j in 0..10 {
+            if value[i..i+1] == digits[j] { n = j.to_i32() }
+        }
+        if n < 0 { return -1 }
+        result = result*10+n
+    }
+    if result >= limit { -1 } else { result }
+}
+
+priv fn cal_button(mut v: native.View<Msg>, key: str, label: str, msg: Msg, active: bool) {
+    let theme = theme_for(v.env.dark)
+    v.col(key,native.Style { height: 40.0, padding_x: 12.0, align: .Center, justify: .Center, radius: 20.0,
+        background: if active { native.rgb(0x216ADB) } else { native.CLEAR }, press_opacity: 0.55 }) { v =>
+        v.label(label)
+        v.on_press(msg.clone())
+        v.text("value",label,native.Style { color: if active { native.WHITE } else { theme.accent }, font_size: 15.0 })
+    }
+}
+
+priv fn calendar_nav(mut v: native.View<Msg>, key: str, label: str, msg: Msg, active: bool, path: str) {
+    let theme = theme_for(v.env.dark)
+    let color = if active { native.WHITE } else { theme.accent }
+    v.row(key,native.Style { height: 40.0, padding_x: 9.0, align: .Center, gap: 4.0, radius: 20.0,
+        background: if active { native.rgb(0x216ADB) } else { native.CLEAR }, press_opacity: 0.55 }) { v =>
+        v.label(label)
+        v.on_press(msg.clone())
+        if key == "months" || key == "years" {
+            v.text("value",label,native.Style { color, font_size: 15.0 })
+        }
+        draw_stroke_icon(mut v,"chevron",path,16.0,2.2,color)
+    }
+}
+
+pub fn viewer_calendar(mut v: native.View<Msg>, s: State) {
+    let theme = theme_for(v.env.dark)
+    let serial = s.view_month
+    let year = serial/12
+    let names = ["January","February","March","April","May","June","July","August","September","October","November","December"]
+    let month = names[(serial%12).to_u32()]
+    let day = s.edit_day
+    let selected_month = s.edit_month
+    let chosen = names[(selected_month%12).to_u32()]
+    let chosen_year = selected_month/12
+    let h = clock_number(s.edit_hour,24)
+    let m = clock_number(s.edit_minute,60)
+    let valid = h >= 0 && m >= 0
+    let minutes = h*60+m
+    let hours = if valid { two_digits(h) } else { "--" }
+    let mins = if valid { two_digits(m) } else { "--" }
+    let date_action = "date/$selected_month/$day/$minutes"
+    let save_action = if s.edit_name == s.media.filename { date_action.clone() } else { "$date_action/${s.edit_name}" }
+    let offset = monday_offset(serial)
+    let count = month_days(serial)
+    v.col("calendar",native.Style { position: .Absolute, top: 0.0, left: 0.0, bottom: 0.0, right: 0.0,
+        padding_top: v.env.top, padding_bottom: v.env.bottom, padding_left: v.env.left+12.0, padding_right: v.env.right+12.0, background: theme.surface }) { v =>
+        // Consume taps in the margins so the fixed viewer footer stays inactive.
+        v.col("shield",native.Style { position: .Absolute, top: 0.0, bottom: 0.0, left: 0.0, right: 0.0 }) { v =>
+            v.label("Adjust capture time")
+            v.on_press(.EditTime(s.editing_time))
+        }
+        v.row("bar",native.Style { height: 58.0, align: .Center }) { v =>
+            cal_button(mut v,"cancel","Cancel",.DismissMenu,false)
+            v.col("heading",native.Style { flex: 1.0, align: .Center }) { v =>
+                v.text("title","Adjust",native.Style { color: theme.ink, font_size: 18.0, weight: .Medium })
+            }
+            if valid && (!s.edit_name.is_empty() || s.media.filename.is_empty()) {
+                cal_button(mut v,"done","Done",.ViewerAction(save_action.clone()),false)
+            } else {
+                v.text("disabled","Done",native.Style { padding_x: 12.0, color: theme.subtitle.fade(0.5), font_size: 15.0 })
+            }
+        }
+        v.scroll_with("body",native.Style { flex: 1.0 },native.ScrollOptions { bars: false }) { v =>
+            v.col("card",native.Style { radius: 16.0, padding: 12.0, gap: 10.0, background: theme.panel }) { v =>
+                v.row("original",native.Style { align: .Center, height: 32.0 }) { v =>
+                    v.text("label","Capture time",native.Style { flex: 1.0, color: theme.ink, font_size: 15.0 })
+                    v.text("value","${s.media.date}, ${s.media.clock}",native.Style { color: theme.subtitle, font_size: 13.0 })
+                }
+                v.space("line",native.Style { background: theme.divider, height: 1.0 })
+                v.row("choice",native.Style { align: .Center, justify: .Center }) { v =>
+                    v.text("label","Adjust to",native.Style { flex: 1.0, color: theme.ink, font_size: 14.0 })
+                    cal_button(mut v,"date","$day $chosen $chosen_year",.EditTime(false),!s.editing_time)
+                    cal_button(mut v,"time","$hours:$mins",.EditTime(true),s.editing_time)
+                }
+                if s.editing_time {
+                    v.row("clock",native.Style { align: .Center, justify: .Center, gap: 10.0, height: 84.0 }) { v =>
+                        let style = native.Style { width: 78.0, height: 56.0, radius: 12.0, background: theme.divider, color: theme.ink, text_align: .Center, font_size: 24.0 }
+                        v.field("hour",s.edit_hour,native.Field { keyboard: .Number, max_length: 2, placeholder: "HH" },style) { move t => .ClockField(true,move t) }
+                        v.text("colon",":",native.Style { font_size: 24.0, color: theme.ink })
+                        v.field("minute",s.edit_minute,native.Field { keyboard: .Number, max_length: 2, placeholder: "MM" },style) { move t => .ClockField(false,move t) }
+                    }
+                    v.text("hint",if valid { "Hour and minute (24-hour clock)" } else { "Enter a time from 00:00 to 23:59" },native.Style { text_align: .Center, color: theme.subtitle, font_size: 13.0 })
+                } else {
+                    let years = s.calendar_menu == 2
+                    v.row("month",native.Style { align: .Center, justify: .Center }) { v =>
+                        calendar_nav(mut v,"previous","Previous month",.MonthStep(-1),false,"M15,5L8,12L15,19")
+                        calendar_nav(mut v,"months",month,.CalendarMenu(1),s.calendar_menu == 1,if s.calendar_menu == 1 { "M6,15L12,9L18,15" } else { "M6,9L12,15L18,9" })
+                        calendar_nav(mut v,"years","$year",.CalendarMenu(2),years,if years { "M6,15L12,9L18,15" } else { "M6,9L12,15L18,9" })
+                        calendar_nav(mut v,"next","Next month",.MonthStep(1),false,"M9,5L16,12L9,19")
+                    }
+                    let weekdays = ["M","T","W","T","F","S","S"]
+                    for r in 0..7 {
+                        if r.to_i32()*7 >= count+offset+7 { continue }
+                        v.row("week$r",native.Style { height: if r == 0 { 26.0 } else { 44.0 } }) { v =>
+                            for c in 0..7 {
+                                let n = (r.to_i32()-1)*7+c.to_i32()-offset+1
+                                let target = if n < 1 { serial-1 } else if n > count { serial+1 } else { serial }
+                                let number = if n < 1 { month_days(serial-1)+n } else if n > count { n-count } else { n }
+                                let selected = target == selected_month && number == day
+                                let today = target == s.media.today_month && number == s.media.today_day
+                                v.col("cell$c",native.Style { flex: 1.0, align: .Center, justify: .Center, press_scale: 0.85 }) { v =>
+                                    if r == 0 {
+                                        v.text("weekday",weekdays[c],native.Style { color: theme.subtitle, font_size: 12.0 })
+                                    } else if target >= 1970*12 && target < 2038*12 {
+                                        let name = names[(target%12).to_u32()]
+                                        v.label("$number $name ${target/12}")
+                                        v.on_press(.CalendarDay(target,number))
+                                        v.col("circle",native.Style { width: 34.0, height: 34.0, radius: 17.0, align: .Center, justify: .Center,
+                                            border_width: if today { 1.5 } else { 0.0 }, border_color: theme.accent,
+                                            background: if selected { native.rgb(0x216ADB) } else { native.CLEAR } }) { v =>
+                                            v.text("number","$number",native.Style { color: if selected { native.WHITE } else if today { theme.accent } else if target != serial { theme.subtitle.fade(0.45) } else { theme.ink }, font_size: 14.0 })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if s.calendar_menu != 0 {
+                        v.col("dismiss",native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 164.0, bottom: 0.0 }) { v =>
+                            v.label("Close list")
+                            v.on_press(.CalendarMenu(0))
+                        }
+                        let key = if years { "yearList" } else { "monthList" }
+                        let position = if years { year-1970 } else { serial%12 }
+                        v.native(key,"CalendarPicker","{\"years\":$years,\"positionIndex\":$position}",
+                            native.Style { position: .Absolute, top: 164.0, left: if years { 142.0 } else { 28.0 },
+                                width: if years { 118.0 } else { 154.0 }, height: 184.0, background: theme.panel, radius: 14.0 }) { v =>
+                            v.on_event("onCalendarPick") { move e => .CalendarPick(e.body.clone()) }
+                        }
+                    }
+                }
+            }
+            v.space("gap",native.Style { height: 12.0 })
+            v.col("fileCard",native.Style { background: theme.panel, radius: 16.0, padding: 16.0, gap: 8.0 }) { v =>
+                v.text("title","File name",native.Style { color: theme.ink, font_size: 15.0 })
+                v.field("name",s.edit_name,native.Field { placeholder: "File name", autocorrect: false, capitalize: .None, return_key: .Done },native.Style { height: 42.0, color: theme.ink, font_size: 14.0 }) { move value => .EditName(move value) }
+            }
+            v.text("note","Changes the date and time in this gallery only.",native.Style { padding: 12.0, color: theme.subtitle, font_size: 14.0 })
+        }
+    }
+    if s.calendar_menu != 0 { v.on_back(.CalendarMenu(0)) } else { v.on_back(.DismissMenu) }
+}
+
+test "calendar follows Gregorian leap years and Monday columns" {
+    assert month_days(2000*12+1) == 29 && month_days(2100*12+1) == 28
+    assert monday_offset(2026*12+11) == 1
+}
+

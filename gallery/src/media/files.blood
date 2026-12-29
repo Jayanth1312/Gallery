@@ -1,0 +1,34 @@
+namespace bn_host
+
+// Source width, height and viewport width, height in pixels. Never upscale.
+@export("gallery_fit")
+pub fn gallery_fit(mut size: [i32]) -> u32 {
+    if size.len != 4 { return 0 }
+    for i in 0..4 { if size[i] <= 0 { return 0 } }
+    let w = size[0].to_i64()
+    let h = size[1].to_i64()
+    let x = size[2].to_i64()
+    let y = size[3].to_i64()
+    if w <= x && h <= y { return 1 }
+    if x * h <= y * w {
+        size[0] = size[2]
+        size[1] = (h * x / w).to_i32()
+        if size[1] == 0 { size[1] = 1 }
+    } else {
+        size[1] = size[3]
+        size[0] = (w * y / h).to_i32()
+        if size[0] == 0 { size[0] = 1 }
+    }
+    1
+}
+
+test "viewer preserves aspect ratio without enlarging small images" {
+    let size: Vec<i32> = [4000,3000,1080,1920]
+    assert gallery_fit(mut size.items.slice_mut(0,4)) == 1
+    assert size[0] == 1080 && size[1] == 810
+    assert gallery_fit(mut size.items.slice_mut(0,4)) == 1
+    assert size[0] == 1080 && size[1] == 810
+    let tall: Vec<i32> = [1,20000,1080,1920]
+    assert gallery_fit(mut tall.items.slice_mut(0,4)) == 1
+    assert tall[0] == 1 && tall[1] == 1920
+}

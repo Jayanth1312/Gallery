@@ -1,0 +1,378 @@
+package dev.bloodnative.tour;
+
+import android.content.*;
+import android.graphics.*;
+import android.os.*;
+import android.util.*;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.*;
+import dev.bloodnative.tour.MediaStoreBridge.*;
+import android.animation.*;
+import android.view.*;
+import android.view.animation.PathInterpolator;
+import android.widget.ImageView;
+import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
+
+final class BitmapBridge {
+    private final int tileSide, coverSide, ahead;
+    private final long diskLimit;
+    private final int cacheBytes;
+    private volatile int epoch;
+    private final ContentResolver resolver;
+    private final File directory;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ThreadPoolExecutor pool;
+    private final ThreadPoolExecutor writer;
+    private final Map<String,Job> jobs = new HashMap<>();
+    private final Set<String> near = new HashSet<>();
+    private int[] order = new int[0];
+    private long diskBytes = -1;
+    private volatile boolean closed;
+    private final LruCache<String,Bitmap> memory;
+
+    private final boolean ownsMemory;
+    private final String temporaryName = "pending-"+UUID.randomUUID();
+
+    BitmapBridge(Context context, BitmapBridge parent) {
+        ownsMemory = parent==null;
+        Runtime runtime = Runtime.getRuntime();
+        android.app.ActivityManager manager = context.getSystemService(android.app.ActivityManager.class);
+        int[] p = {(int)(runtime.maxMemory() >> 20), runtime.availableProcessors(),
+            manager.isLowRamDevice() ? 1 : 0, context.getResources().getDisplayMetrics().widthPixels, 0, 0, 0};
+        if (!MediaPlan.budget(p)) throw new IllegalStateException("Invalid cache profile");
+        cacheBytes = p[0] << 20;
+        tileSide = p[2];
+        coverSide = p[3];
+        ahead = p[4];
+        diskLimit = (long)p[5] << 20;
+        pool = new ThreadPoolExecutor(p[1],p[1],10,TimeUnit.SECONDS,new PriorityBlockingQueue<>());
+        pool.allowCoreThreadTimeOut(true);
+        writer = new ThreadPoolExecutor(1,1,10,TimeUnit.SECONDS,
+            new ArrayBlockingQueue<>(p[6]),new ThreadPoolExecutor.DiscardPolicy());
+        writer.allowCoreThreadTimeOut(true);
+        memory = ownsMemory ? new LruCache<String,Bitmap>(cacheBytes) {
+            protected int sizeOf(String key,Bitmap b) { return b.getAllocationByteCount(); }
+        } : parent.memory;
+        resolver = context.getContentResolver();
+        directory = new File(context.getCacheDir(),"previews");
+        // Defer the directory scan until the first cache miss writes a file.
+    }
+
+    void bind(Tile tile, Item item) {
+        Bitmap cached = memory.get(item.key);
+        if (cached == null) tile.pending(); else tile.display(cached);
+        if (cached == null && !closed) {
+            Job job = jobs.computeIfAbsent(item.key,k -> new Job(item));
+            job.targets.add(tile);
+            if (!job.scheduled) schedule(job, 0);
+            else if (job.rank > 0 && pool.remove(job)) schedule(job, 0);
+        }
+    }
+
+    void detach(Tile tile) {
+        if (tile.current == null) return;
+        Job job = jobs.get(tile.current.key);
+        if (job != null) job.targets.remove(tile);
+    }
+
+    private void schedule(Job job, int rank) {
+        job.rank = rank;
+        job.scheduled = true;
+        pool.execute(job);
+    }
+
+    void prefetch(List<Row> rows,int first,int count,boolean forward) {
+        if (closed) return;
+        near.clear();
+        if (order.length != count + ahead) order = new int[count + ahead];
+        int used = MediaPlan.previews(order, first, count, rows.size(), forward);
+        for (int i=0;i<used;i++) for (Item item : rows.get(order[i]).items) near.add(item.key);
+        // Drop stale queued reads before scheduling the new viewport.
+        Iterator<Job> iterator = jobs.values().iterator();
+        while (iterator.hasNext()) {
+            Job job = iterator.next();
+            if (!near.contains(job.item.key)) {
+                iterator.remove();
+                if (!pool.remove(job)) job.cancel.cancel();
+            }
+        }
+        for (int i=0;i<used;i++) for (Item item : rows.get(order[i]).items) {
+            if (memory.get(item.key)==null && !jobs.containsKey(item.key)) {
+                Job job = new Job(item);
+                jobs.put(item.key,job);
+                schedule(job, i < count ? 0 : i-count+1);
+            }
+        }
+    }
+
+    void warmCovers(MediaIndex cards) {
+        // Do not evict queued work for the visible Photos viewport.
+        int left = Math.min(ahead,6);
+        for (int row=cards.first; row<cards.size()-1 && left>0; row++) {
+            for (Item item:cards.get(row).items) {
+                if (memory.get(item.key)!=null || jobs.containsKey(item.key)) continue;
+                Job job = new Job(item);
+                jobs.put(item.key,job);
+                schedule(job,ahead+1);
+                if (--left==0) break;
+            }
+        }
+    }
+
+    private final class Job implements Runnable, Comparable<Job> {
+        final CancellationSignal cancel = new CancellationSignal();
+        final int version = epoch;
+        int rank;
+        public int compareTo(Job other) { return Integer.compare(rank,other.rank); }
+        final Item item;
+        final Set<Tile> targets = new HashSet<>();
+        boolean scheduled, retried;
+        Job(Item item) { this.item=item; }
+        public void run() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            Bitmap bitmap = read(item, cancel, version);
+            if (cancel.isCanceled()) return;
+            main.post(() -> {
+                if (closed || jobs.get(item.key) != this) return;
+                // A freshly published file can precede a usable thumbnail.
+                // Retry visible tiles once, without sleeping a decoder thread.
+                if (bitmap == null && !retried && !targets.isEmpty()) {
+                    retried = true;
+                    main.postDelayed(() -> {
+                        if (closed || jobs.get(item.key) != this) return;
+                        if (targets.isEmpty()) jobs.remove(item.key);
+                        else schedule(this, 0);
+                    }, 180);
+                    return;
+                }
+                jobs.remove(item.key);
+                if (bitmap != null) memory.put(item.key,bitmap);
+                for (Tile tile : targets) {
+                    if (tile.current != null && tile.current.key.equals(item.key)) tile.display(bitmap);
+                }
+            });
+        }
+    }
+
+    private Bitmap read(Item item, CancellationSignal cancel, int version) {
+        if (cancel.isCanceled()) return null;
+        int side = item.cover ? coverSide : tileSide;
+        File file = new File(directory,item.key.replace('/','_').replace(':','_')+"_"+side+".jpg");
+        try {
+            if (file.isFile()) {
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inPreferredConfig = Bitmap.Config.RGB_565;
+                Bitmap cached = BitmapFactory.decodeFile(file.getPath(), options);
+                if (cached != null) return cached;
+            }
+            Bitmap source = resolver.loadThumbnail(item.uri,new Size(side,side),cancel);
+            if (cancel.isCanceled()) return null;
+            int w = source.getWidth(), h = source.getHeight();
+            int edge = Math.min(w,h);
+            Bitmap square = Bitmap.createBitmap(side,side,Bitmap.Config.RGB_565);
+            new Canvas(square).drawBitmap(source,new Rect((w-edge)/2,(h-edge)/2,(w-edge)/2+edge,(h-edge)/2+edge),
+                new Rect(0,0,side,side),new Paint(Paint.FILTER_BITMAP_FLAG));
+            if (!closed && !cancel.isCanceled()) writer.execute(new Save(file,square,version));
+            return square;
+        } catch (Exception unavailable) { return null; }
+    }
+
+    private final class Save implements Runnable {
+        final File file;
+        final Bitmap bitmap;
+        final int version;
+        Save(File file, Bitmap bitmap, int version) {
+            this.file = file;
+            this.bitmap = bitmap;
+            this.version = version;
+        }
+        public void run() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            if (version == epoch) save(file,bitmap);
+        }
+    }
+
+    private void save(File file,Bitmap bitmap) {
+        if (closed || (!directory.isDirectory() && !directory.mkdirs())) return;
+        File temp = new File(directory,temporaryName);
+        try (OutputStream stream = new BufferedOutputStream(new FileOutputStream(temp))) {
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG,85,stream)) return;
+        } catch (IOException ignored) { return; }
+        long previous = file.length();
+        if (!temp.renameTo(file)) return;
+        if (diskBytes >= 0) diskBytes += file.length() - previous;
+        if (diskBytes < 0 || diskBytes > diskLimit) trim();
+    }
+
+    private void trim() {
+        File[] entries = directory.listFiles();
+        if (entries == null) return;
+        diskBytes = 0;
+        for (File f:entries) diskBytes += f.length();
+        if (diskBytes <= diskLimit) return;
+        // Read each timestamp once, outside the sort comparator.
+        TreeMap<Long,List<File>> ages = new TreeMap<>();
+        for (File f:entries) ages.computeIfAbsent(f.lastModified(), k -> new ArrayList<>(1)).add(f);
+        long target = diskLimit * MediaPlan.retention(-1) / 8;
+        for (List<File> files:ages.values()) for (File f:files) {
+            if (closed || diskBytes <= target) return;
+            if (f.getName().startsWith("pending-")) continue;
+            long size = f.length();
+            if (f.delete()) diskBytes -= size;
+        }
+    }
+
+    void trimMemory(int level) {
+        memory.trimToSize(cacheBytes / 8 * MediaPlan.retention(level));
+        writer.getQueue().removeIf(task -> task instanceof Save);
+    }
+
+    void resetWindow() {
+        pool.getQueue().clear();
+        for (Job job : jobs.values()) job.cancel.cancel();
+        jobs.clear();
+        near.clear();
+    }
+
+    void clear() {
+        epoch++;
+        resetWindow();
+        writer.getQueue().clear();
+        memory.evictAll();
+        writer.execute(() -> {
+            diskBytes = -1;
+            File[] files = directory.listFiles();
+            if (files != null) for (File file:files) file.delete();
+        });
+    }
+
+    void close() {
+        closed=true;
+        resetWindow();
+        pool.shutdownNow();
+        writer.shutdownNow();
+        if (ownsMemory) memory.evictAll();
+    }
+}
+
+// The live folder expands above a stationary overview. On return the old
+// folder must be held independently while ListView restores the overview.
+final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
+    private final ViewGroup host;
+    private final View screen;
+    private final boolean opening;
+    private final float[] frame = new float[34];
+    private final Rect bounds = new Rect();
+    private final ValueAnimator clock = ValueAnimator.ofFloat(0,1);
+    private ImageView still;
+    private View surface;
+    private Supplier<View> destination;
+    private BooleanSupplier loading;
+    private long waitUntil;
+    private ViewOutlineProvider originalOutline;
+    private boolean originalClip;
+
+    FolderTransition(ViewGroup host, View screen, boolean opening) {
+        this.host = host;
+        this.screen = screen;
+        this.opening = opening;
+    }
+
+    void start(View cover, Supplier<View> destination, BooleanSupplier loading) {
+        this.loading = loading;
+        this.destination = destination;
+        int w = screen.getWidth(), h = screen.getHeight();
+        frame[0] = w;
+        frame[1] = h;
+        frame[2] = screen.getResources().getDisplayMetrics().density;
+        if (opening) locate(cover);
+        // Only the outgoing page is rasterized, once per navigation.
+        float scale = Math.min(1f, 1600f / Math.max(w,h));
+        Bitmap bitmap = Bitmap.createBitmap(Math.round(w*scale),Math.round(h*scale),Bitmap.Config.RGB_565);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.scale(scale,scale);
+        screen.draw(canvas);
+        still = new ImageView(screen.getContext());
+        still.setImageBitmap(bitmap);
+        still.setScaleType(ImageView.ScaleType.FIT_XY);
+        still.setClickable(true);
+        surface = opening ? screen : still;
+        originalOutline = surface.getOutlineProvider();
+        originalClip = surface.getClipToOutline();
+        host.addView(still,new ViewGroup.LayoutParams(-1,-1));
+        waitUntil = android.os.SystemClock.uptimeMillis() + (opening ? 110 : 350);
+        host.getViewTreeObserver().addOnPreDrawListener(this);
+    }
+
+    private void locate(View cover) {
+        int[] xy = new int[2], origin = new int[2];
+        screen.getLocationOnScreen(origin);
+        cover.getLocationOnScreen(xy);
+        frame[17] = xy[0]-origin[0]+cover.getWidth()/2f;
+        frame[18] = xy[1]-origin[1]+cover.getHeight()/2f;
+        frame[19] = cover.getWidth();
+    }
+
+    @Override public boolean onPreDraw() {
+        // Keep the old page visible while the new adapter binds its first rows.
+        if (loading.getAsBoolean() && android.os.SystemClock.uptimeMillis() < waitUntil) {
+            host.postInvalidateOnAnimation();
+            return true;
+        }
+        if (opening) screen.bringToFront();
+        host.getViewTreeObserver().removeOnPreDrawListener(this);
+        if (!opening) {
+            View cover = destination.get();
+            if (cover == null) { finish(); return true; }
+            locate(cover);
+        }
+        destination = null;
+        surface.setOutlineProvider(new ViewOutlineProvider() {
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(bounds,11*frame[2]*(1-frame[11])/frame[24]);
+            }
+        });
+        surface.setClipToOutline(true);
+        apply(0);
+        clock.setDuration(Math.round(frame[33]));
+        clock.setInterpolator(new PathInterpolator(0.32f,0.04f,0.25f,1f));
+        clock.addUpdateListener(a -> apply((float)a.getAnimatedValue()));
+        clock.addListener(new AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(Animator a) { finish(); }
+        });
+        clock.start();
+        return true;
+    }
+
+    private void apply(float t) {
+        frame[11] = opening ? t : 1-t;
+        MediaPlan.motion(frame,6);
+        int x = Math.round(frame[28]), y = Math.round(frame[29]);
+        bounds.set(x,y,(int)frame[0]-x,(int)frame[1]-y);
+        surface.setScaleX(frame[24]);
+        surface.setScaleY(frame[24]);
+        surface.setTranslationX(frame[22]);
+        surface.setTranslationY(frame[23]);
+        surface.invalidateOutline();
+    }
+
+    void finish() {
+        if (still == null) return;
+        if (host.getViewTreeObserver().isAlive()) host.getViewTreeObserver().removeOnPreDrawListener(this);
+        clock.removeAllListeners();
+        clock.cancel();
+        surface.setOutlineProvider(originalOutline);
+        surface.setClipToOutline(originalClip);
+        surface.setScaleX(1);
+        surface.setScaleY(1);
+        surface.setTranslationX(0);
+        surface.setTranslationY(0);
+        host.removeView(still);
+        still.setImageDrawable(null);
+        still = null;
+        destination = null;
+        loading = null;
+    }
+}

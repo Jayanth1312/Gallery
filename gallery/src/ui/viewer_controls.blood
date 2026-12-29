@@ -1,0 +1,244 @@
+namespace app
+
+priv fn viewer_button(mut v: native.View<Msg>, key: str, label: str, path: str, filled: bool) {
+    let theme = theme_for(v.env.dark)
+    v.col(key, native.Style {
+        width: 48.0, height: 48.0, align: .Center, justify: .Center,
+        press_opacity: 0.6,
+    }) { v =>
+        v.label(label)
+        if key == "more" { v.on_press(.ToggleMenu(.More)) }
+        else if key != "edit" { v.on_press(.ViewerAction(key.clone())) }
+        if key == "back" {
+            draw_back_icon(mut v, "icon", 24.0, theme.ink)
+        } else if key == "more" {
+            draw_more_icon(mut v, "icon", 24.0, theme.ink)
+        } else if key == "info" {
+            for i in 0..2 {
+                let active = i == 1
+                let layer = if active { "selectedInfo" } else { "outlineInfo" }
+                v.col(layer,native.Style { position: .Absolute, top: 12.0, left: 12.0, width: 24.0, height: 24.0 }) { v =>
+                    viewer_layer(mut v,layer)
+                    if active {
+                        let _ = v.svg_begin("filled",native.Svg { width: 24.0, height: 24.0, vb_width: 24.0, vb_height: 24.0 },native.Style {})
+                        defer v.close()
+                        if !v.skips() {
+                            v.path("disc","M23,12a11,11 0,1 1,-22 0a11,11 0,1 1,22 0",native.Shape { fill: .Solid(theme.ink) })
+                            v.path("i","M12,11V17 M12,7V7.1",native.Shape { fill: .None, stroke: .Solid(theme.surface), stroke_width: 1.9, stroke_cap: .Round })
+                        }
+                    } else { draw_stroke_icon(mut v,"icon",path,24.0,1.7,theme.ink) }
+                }
+            }
+        } else if filled {
+            solid_icon(mut v,"icon",path,24.0,theme.ink)
+        } else {
+            draw_stroke_icon(mut v, "icon", path, 24.0, 1.7, theme.ink)
+        }
+    }
+}
+
+pub fn viewer_option(mut v: native.View<Msg>, key: str, title: str) {
+    let theme = theme_for(v.env.dark)
+    v.row(key, native.Style { height: 46.0, padding_x: 16.0, align: .Center, press_background: theme.divider }) { v =>
+        v.label(title)
+        v.on_press(.ViewerAction(key.clone()))
+        v.text("title",title,native.Style { color: theme.ink, font_size: 15.0 })
+    }
+}
+
+pub fn viewer_bars(mut v: native.View<Msg>, item: ViewerItem) {
+    let theme = theme_for(v.env.dark)
+    v.row("header",native.Style { position: .Absolute, top: 0.0, left: 0.0, right: 0.0,
+        height: v.env.top + HEADER_HEIGHT, padding_top: v.env.top,
+        padding_left: v.env.left + 6.0, padding_right: v.env.right + 6.0,
+        align: .Center, background: theme.surface }) { v =>
+        viewer_layer(mut v,"header")
+        viewer_button(mut v,"back","Back","",false)
+        v.col("metadata",native.Style { flex: 1.0, align: .Start, justify: .Center }) { v =>
+            v.col("stamp",native.Style { justify: .Center }) { v =>
+                v.lines("date",item.date,1,native.Style { color: theme.ink, weight: .Medium, font_size: 17.0 })
+                v.lines("clock",item.clock,1,native.Style { color: theme.subtitle, font_size: 13.0 })
+            }
+        }
+        if item.movie && !item.trash {
+            viewer_button(mut v,"capture","Capture frame","M3,7H7L9,4H15L17,7H21V20H3Z M8,13a4,4 0,1 0,8 0a4,4 0,1 0,-8 0",false)
+        }
+        viewer_button(mut v,"more","More options","",false)
+    }
+    if !item.movie && !item.trash {
+        v.row("lens",native.Style { position: .Absolute, right: v.env.right+16.0, bottom: v.env.bottom+BAR_HEIGHT+14.0,
+            height: 34.0, radius: 17.0, padding_x: 12.0, align: .Center, gap: 7.0,
+            background: if theme.dark { theme.panel } else { native.rgb(0xECEEF2) }, press_opacity: 0.6 }) { v =>
+            viewer_layer(mut v,"lens")
+            v.label("Google Lens")
+            v.on_press(.ViewerAction("lens"))
+            draw_stroke_icon(mut v,"icon","M3,8V6C3,4 4,3 6,3H8 M16,3H18C20,3 21,4 21,6V8 M3,16V18C3,20 4,21 6,21H8 M16,12a4,4 0,1 1,-8 0a4,4 0,1 1,8 0 M21,19a2,2 0,1 1,-4 0a2,2 0,1 1,4 0",18.0,1.9,theme.ink)
+            v.text("label","Google Lens",native.Style { font_size: 12.0, color: theme.ink })
+        }
+    }
+    viewer_info(mut v,item)
+    v.row("footer",native.Style { position: .Absolute, left: 0.0, right: 0.0, bottom: 0.0,
+        height: v.env.bottom + BAR_HEIGHT, padding_bottom: v.env.bottom,
+        padding_left: v.env.left + 8.0, padding_right: v.env.right + 8.0,
+        align: .Center, background: theme.surface }) { v =>
+        v.space("start",native.Style { flex: 1.0 })
+        viewer_button(mut v,"share","Share",SHARE_PATH,false)
+        v.space("before",native.Style { flex: 1.0 })
+        if !item.trash {
+            let label = if item.liked { "Remove from favourites" } else { "Add to favourites" }
+            viewer_button(mut v,"star",label,STAR_PATH,item.liked)
+            v.space("star_gap",native.Style { flex: 1.0 })
+        }
+        v.row("actions",native.Style { grow: 1.0, width: 96.0, align: .Center }) { v =>
+            if item.trash {
+                viewer_button(mut v,"restore","Restore",RESTORE_PATH,false)
+            } else {
+                viewer_button(mut v,"edit","Edit","M4,16L17,3C17.6,2.4 18.4,2.4 19,3L21,5C21.6,5.6 21.6,6.4 21,7L8,20L3,21Z M15,5L19,9",false)
+            }
+            v.space("middle",native.Style { flex: 1.0 })
+            viewer_button(mut v,"delete","Delete",DELETE_PATH,false)
+        }
+        v.space("after",native.Style { flex: 1.0 })
+        viewer_button(mut v,"info","Info","M22,12a10,10 0,1 1,-20 0a10,10 0,1 1,20 0 M12,11V17 M12,7V7.2",false)
+        v.space("end",native.Style { flex: 1.0 })
+    }
+}
+
+pub fn viewer_panel(mut v: native.View<Msg>, s: State, left: f32, right: f32, bottom: f32) {
+    let theme = theme_for(v.env.dark)
+    let item = s.media
+    let batch = s.selecting
+    let n = s.selected_count
+    let movie = if batch { s.selected_video } else { item.movie }
+    let kind = if movie { "video" } else { "photo" }
+    let permanent = if batch { s.tab is .Bin } else { item.trash || v.env.os < 30 }
+    let many = batch && n > 1
+    let verb = if permanent { "Permanently delete" } else { "Delete" }
+    let title = if many { "$verb $n items?" } else { "$verb this $kind?" }
+    let available = v.env.height - v.env.top - bottom - 24.0
+    let height = 210.0
+    v.col("deleteShade",native.Style { position: .Absolute, left: 0.0, right: 0.0, bottom: 0.0, top: 0.0, background: native.BLACK.fade(0.45) }) { v =>
+        v.label("Dismiss")
+        v.on_press(.DismissMenu)
+    }
+    v.col("panel",native.Style { position: .Absolute, left, right, bottom, height: if height < available { height } else { available }, radius: 26.0, padding_x: 22.0, padding_top: 24.0, padding_bottom: 10.0, background: theme.panel }) { v =>
+        v.scroll_with("content",native.Style { flex: 1.0, overflow: .Hidden },native.ScrollOptions { bars: false, bounce: false }) { v =>
+            v.text("title",title,native.Style { color: theme.ink, weight: .Medium, font_size: 19.0, text_align: .Center, padding_bottom: 16.0 })
+            let body = if permanent { "The selected media will be permanently deleted from this device. This cannot be undone." } else if many { "These $n items will move to the device Bin. You can restore them there until Android removes them." } else { "This $kind will move to the device Bin. You can restore it there until Android removes it." }
+            v.text("body",body,native.Style { color: theme.ink, font_size: 15.0, line_height: 22.0 })
+        }
+        v.row("buttons",native.Style { height: 50.0, align: .Center }) { v =>
+            v.col("cancel",native.Style { flex: 1.0, height: 50.0, align: .Center, justify: .Center, press_opacity: 0.6 }) { v =>
+                let label = "Cancel"
+                v.label(label)
+                v.on_press(.DismissMenu)
+                v.text("label",label,native.Style { color: theme.accent, font_size: 16.0 })
+            }
+            v.space("divider",native.Style { width: 1.0, height: 22.0, background: theme.divider })
+            v.col("confirm",native.Style { flex: 1.0, height: 50.0, align: .Center, justify: .Center, press_opacity: 0.6 }) { v =>
+                v.label("Delete")
+                if batch { v.on_press(.GridCommand("delete")) }
+                else { v.on_press(.ViewerAction("confirm_delete")) }
+                v.text("label","Delete",native.Style { color: if theme.dark { native.rgb(0xFF8884) } else { native.rgb(0xC9362D) }, weight: .Medium, font_size: 16.0 })
+            }
+        }
+    }
+    v.on_back(.DismissMenu)
+}
+
+priv fn viewer_layer(mut v: native.View<Msg>, name: str) {
+    v.native("layer","ViewerLayer","{\"name\":\"$name\"}",native.Style { position: .Absolute, width: 1.0, height: 1.0 }) { v => }
+}
+
+priv fn info_rule(mut v: native.View<Msg>, key: str) {
+    v.space(key,native.Style { height: 0.67, background: if v.env.dark { native.rgb(0x343434) } else { native.rgb(0xDDDFE3) } })
+}
+
+priv fn info_setting(mut v: native.View<Msg>, key: str, prefix: str, value: str, suffix: str, weight: f32) {
+    let theme = theme_for(v.env.dark)
+    let muted = if theme.dark { native.rgb(0x999999) } else { theme.subtitle }
+    v.row(key,native.Style { flex: weight, align: .Center, justify: .Center }) { v =>
+        if !value.is_empty() && !prefix.is_empty() { v.text("unit",prefix,native.Style { font_size: 12.0, color: muted }) }
+        v.lines("value",if value.is_empty() { "-" } else { value },1,native.Style { font_size: 12.0, color: theme.ink })
+        if !value.is_empty() && !suffix.is_empty() { v.text("suffix",suffix,native.Style { font_size: 12.0, color: muted }) }
+    }
+}
+
+priv fn info_link(mut v: native.View<Msg>, key: str, label: str, enabled: bool) {
+    let theme = theme_for(v.env.dark)
+    v.row(key,native.Style { height: 60.0, gap: 10.0, align: .Center, press_opacity: 0.6 }) { v =>
+        if enabled {
+            v.label(label)
+            v.on_press(.ViewerAction(key.clone()))
+        }
+        if key == "cloud" {
+            draw_stroke_icon(mut v,"cloud","M6,19C0,19 0,11 5,10C6,2 17,2 18,10C25,10 25,19 19,19Z M10,10C10,7 15,7 14,10L12,13 M12,16V16.1",18.0,1.6,theme.subtitle)
+        } else if key == "files" {
+            draw_tab_icon(mut v,"folder",.Folders,true,theme.ink)
+        } else {
+            draw_stroke_icon(mut v,"album","M3,5H21V20H3Z M4,17L9,12L13,16L16,13L20,17 M15,9H15.2",18.0,1.7,theme.ink)
+        }
+        v.lines("label",label,1,native.Style { flex: 1.0, font_size: 14.0, color: if theme.dark { native.rgb(0xE6E6E6) } else { theme.ink } })
+        if enabled { draw_stroke_icon(mut v,"arrow","M9,5L16,12L9,19",19.0,2.0,theme.subtitle) }
+    }
+}
+
+priv fn viewer_info(mut v: native.View<Msg>, item: ViewerItem) {
+    let theme = theme_for(v.env.dark)
+    let ink = if theme.dark { native.rgb(0xE6E6E6) } else { theme.ink }
+    let muted = if theme.dark { native.rgb(0x898989) } else { theme.subtitle }
+    let chip = if theme.dark { native.rgb(0x262626) } else { native.rgb(0xE8EAEE) }
+    let height = (v.env.height-v.env.bottom-BAR_HEIGHT)*0.50
+    let camera = !item.iso.is_empty() || !item.exposure.is_empty() || !item.aperture.is_empty() || !item.lens_mm.is_empty() || !item.bias.is_empty()
+    let stamp = if item.clock.is_empty() { item.date.clone() } else { "${item.date}, ${item.clock}" }
+    v.col("details",native.Style { position: .Absolute, left: 0.0, right: 0.0, bottom: v.env.bottom+BAR_HEIGHT,
+        height, overflow: .Hidden, background: theme.surface, padding_left: v.env.left+16.0, padding_right: v.env.right+16.0 }) { v =>
+        viewer_layer(mut v,"details")
+        v.scroll_with("content",native.Style { flex: 1.0, overflow: .Hidden },native.ScrollOptions { bars: false, bounce: false }) { v =>
+            v.col("stamp",native.Style { padding_top: 16.0, padding_bottom: 16.0, padding_x: 4.0, gap: 4.0 }) { v =>
+                v.lines("date",stamp,1,native.Style { padding_right: 70.0, color: ink, font_size: 16.0 })
+                if !item.trash {
+                    v.row("adjust",native.Style { position: .Absolute, right: 2.0, top: 17.0, height: 27.0, radius: 14.0, padding_x: 12.0, background: chip, align: .Center, press_opacity: 0.6 }) { v =>
+                        v.label("Adjust capture time")
+                        v.on_press(.ViewerAction("adjust"))
+                        v.text("label","Adjust",native.Style { color: if theme.dark { native.rgb(0x609BFF) } else { theme.accent }, font_size: 14.0 })
+                    }
+                }
+                v.lines("filename",item.filename,2,native.Style { padding_top: 4.0, color: ink, font_size: 12.0 })
+                v.text("location",item.location,native.Style { color: ink, font_size: 12.0 })
+            }
+            info_rule(mut v,"line")
+            v.row("camera",native.Style { padding_top: 17.0, padding_x: 4.0, align: .Center }) { v =>
+                v.lines("name",item.camera,1,native.Style { flex: 1.0, color: ink, font_size: 16.0 })
+                if item.flash >= 0 {
+                    let path = if item.flash == 0 { "M3,3L21,21 M12,8L15,3L14,10H19L17,13 M12,16L9,21L10,14H5L7,11" } else { "M15,2L5,14H11L9,22L20,10H14Z" }
+                    draw_stroke_icon(mut v,"flash",path,18.0,1.8,muted)
+                }
+            }
+            v.text("dimensions",item.dimensions,native.Style { padding_x: 4.0, padding_top: 8.0, padding_bottom: 9.0, color: muted, font_size: 12.0 })
+            if camera {
+                v.row("settings",native.Style { background: chip, radius: 12.0, height: 48.0, align: .Center }) { v =>
+                    let bar = native.Style { width: 1.0, height: 12.0, background: muted.fade(0.45) }
+                    info_setting(mut v,"iso","ISO ",item.iso,"",1.2)
+                    v.space("a",bar)
+                    info_setting(mut v,"mm","",item.lens_mm,"",1.0)
+                    v.space("b",bar)
+                    info_setting(mut v,"speed","",item.exposure," s",1.3)
+                    v.space("c",bar)
+                    info_setting(mut v,"f","f ",item.aperture,"",1.0)
+                    v.space("d",bar)
+                    info_setting(mut v,"bias","",item.bias,"",0.9)
+                }
+            }
+            v.space("gap",native.Style { height: 18.0 })
+            info_rule(mut v,"divider")
+            info_link(mut v,"cloud","Cloud sync status unknown",false)
+            info_rule(mut v,"storageLine")
+            info_link(mut v,"files",item.storage,!item.trash && !item.folder_key.is_empty())
+            info_rule(mut v,"albumLine")
+            if !item.trash && !item.album.is_empty() {
+                info_link(mut v,"album","From ‘${item.album}’ folder",true)
+            }
+        }
+    }
+}
