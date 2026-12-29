@@ -1,4 +1,4 @@
-param([ValidateSet('pulse','gallery')][string]$App='pulse')
+param([ValidateSet('pulse','gallery')][string]$App='pulse', [switch]$Release)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Set-Location $PSScriptRoot
@@ -43,13 +43,32 @@ $manifest.Replace('bloodtour',"plasma$App").Replace('Blood Tour',$label) | Set-C
 $sourceDir = if ($App -eq 'gallery') { "$out/java" } else { "$android/src/dev/bloodnative/tour" }
 $sources = (Get-ChildItem "$sourceDir/*.java").FullName
 if ($App -eq 'gallery') { $sources += "$out/generated/dev/bloodnative/tour/R.java" }
-javac --release 11 -encoding UTF-8 -classpath "$platform;$jar" -d ./classes $sources
+$javacArgs = @('--release','11','-encoding','UTF-8')
+if ($Release) { $javacArgs += '-g:none' }
+javac @javacArgs -classpath "$platform;$jar" -d ./classes $sources
 jar cf ./host.jar -C ./classes .
-& "$tools/d8.bat" --min-api 28 --lib $platform --output ./apk $jar ./host.jar
+$d8Args = @('--min-api','28','--lib',$platform,'--output','./apk')
+if ($Release) { $d8Args += '--release' }
+& "$tools/d8.bat" @d8Args $jar ./host.jar
 jar uf ./unsigned.apk -C ./apk classes.dex -C ./apk lib
 & "$tools/zipalign.exe" -f 4 ./unsigned.apk ./aligned.apk
-if (!(Test-Path ./debug.keystore)) {
-    keytool -genkeypair -keystore ./debug.keystore -alias $App -storepass android -keypass android -keyalg RSA -validity 3650 -dname "CN=$label Debug"
+if ($Release) {
+    $ks = if ($env:GALLERY_KEYSTORE) { $env:GALLERY_KEYSTORE } else { "$out/release.keystore" }
+    $alias = if ($env:GALLERY_KEY_ALIAS) { $env:GALLERY_KEY_ALIAS } else { $App }
+    $pass = $env:GALLERY_KEYSTORE_PASS
+    if (!$pass -and (Test-Path "$out/release.pass")) { $pass = (Get-Content "$out/release.pass" -Raw).Trim() }
+    if (!$pass) { throw "Set GALLERY_KEYSTORE_PASS (or create $out/release.pass) for -Release signing." }
+    if (!(Test-Path $ks)) {
+        keytool -genkeypair -keystore $ks -alias $alias -storepass $pass -keypass $pass -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=$label Release"
+    }
+    $apkOut = "$out/$label-release.apk"
+    & "$tools/apksigner.bat" sign --ks $ks --ks-key-alias $alias --ks-pass "pass:$pass" --key-pass "pass:$pass" --out $apkOut ./aligned.apk
+    & "$tools/apksigner.bat" verify --print-certs $apkOut
+} else {
+    if (!(Test-Path ./debug.keystore)) {
+        keytool -genkeypair -keystore ./debug.keystore -alias $App -storepass android -keypass android -keyalg RSA -validity 3650 -dname "CN=$label Debug"
+    }
+    $apkOut = "$out/$label.apk"
+    & "$tools/apksigner.bat" sign --ks ./debug.keystore --ks-pass pass:android --out $apkOut ./aligned.apk
+    & "$tools/apksigner.bat" verify $apkOut
 }
-& "$tools/apksigner.bat" sign --ks ./debug.keystore --ks-pass pass:android --out "$out/$label.apk" ./aligned.apk
-& "$tools/apksigner.bat" verify "$out/$label.apk"

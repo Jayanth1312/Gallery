@@ -1,0 +1,88 @@
+namespace app
+
+pub fn draw_menu_overlay(mut v: native.View<Msg>, s: State, header_height: f32, theme: Theme) {
+    v.col("menu_scrim", native.Style {
+        position: .Absolute,
+        left: 0.0,
+        right: 0.0,
+        top: 0.0,
+        bottom: 0.0,
+        background: theme.scrim,
+    }) { v =>
+        v.label("Dismiss menu")
+        v.on_press(.DismissMenu)
+    }
+
+    let is_sort = s.menu is .Sort
+    let width = if is_sort { 248.0 } else { 164.0 }
+    v.col("menu_panel", native.Style {
+        position: .Absolute,
+        top: header_height,
+        right: 10.0,
+        width,
+        background: theme.panel,
+        radius: 16.0,
+        padding_y: 4.0,
+        shadow_y: 4.0,
+        shadow_blur: 14.0,
+        shadow_color: native.BLACK.fade(0.24),
+        overflow: .Hidden,
+    }) { v =>
+        if is_sort {
+            let options = menu_options()
+            for item in options {
+                let opt = item.option
+                if opt == OPT_PHOTO || opt == OPT_NEWEST {
+                    v.space("div_$opt", native.Style {
+                        height: 1.0,
+                        background: theme.divider,
+                    })
+                }
+                let selected = option_selected(s.filters, s.oldest, opt)
+                let enabled = opt != OPT_FAVOURITES || v.env.os >= 30
+                let color = if selected { theme.accent } else { theme.ink }
+                v.row("opt_$opt", native.Style {
+                    min_height: 48.0,
+                    padding_left: 14.0,
+                    padding_right: 12.0,
+                    padding_y: 7.0,
+                    align: .Center,
+                    opacity: if enabled { 1.0 } else { 0.45 },
+                    press_background: if enabled { theme.divider } else { native.CLEAR },
+                }) { v =>
+                    v.selected(selected)
+                    v.disabled(!enabled)
+                    if enabled {
+                        v.on_press(.ChooseOption(opt))
+                    }
+                    draw_option_icon(mut v, "icon", opt, 21.0, color)
+                    v.text("label", item.label, native.Style {
+                        flex: 1.0,
+                        color,
+                        font_size: 15.0,
+                        padding_left: 12.0,
+                        padding_right: 6.0,
+                    })
+                    if selected {
+                        draw_tick_icon(mut v, "tick", 19.0, theme.accent)
+                    } else {
+                        v.space("tick_space", native.Style { width: 19.0, height: 19.0 })
+                    }
+                }
+            }
+        } else {
+            v.row("select", native.Style {
+                height: 48.0,
+                padding_left: 16.0,
+                align: .Center,
+                opacity: 0.55,
+            }) { v =>
+                v.disabled(true)
+                v.text("label", "Select", native.Style {
+                    color: theme.ink,
+                    font_size: 16.0,
+                })
+            }
+        }
+    }
+}

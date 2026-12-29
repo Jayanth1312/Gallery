@@ -1,0 +1,220 @@
+namespace app
+
+pub const FILTER_ALL: u32 = 0
+pub const FILTER_PHOTO: u32 = 1
+pub const FILTER_VIDEO: u32 = 2
+pub const FILTER_CAPTURES: u32 = 4
+pub const FILTER_FAVOURITES: u32 = 8
+pub const FILTER_STANDARD: u32 = 16
+
+pub const OPT_ALL: i32 = 0
+pub const OPT_PHOTO: i32 = 1
+pub const OPT_VIDEO: i32 = 2
+pub const OPT_CAPTURES: i32 = 4
+pub const OPT_FAVOURITES: i32 = 8
+pub const OPT_STANDARD: i32 = 16
+pub const OPT_NEWEST: i32 = -1
+pub const OPT_OLDEST: i32 = -2
+
+pub const HEADER_HEIGHT: f32 = 52.0
+pub const BAR_HEIGHT: f32 = 64.0
+
+@derive(Copy, Eq, std.Json)
+pub enum Tab { Photos, Folders, Bin }
+
+pub fn Tab.index(t: Tab) -> u32 {
+    match t {
+        .Photos => 0
+        .Folders => 1
+        .Bin => 2
+    }
+}
+
+pub fn tab_from_index(index: i64) -> Tab {
+    if index == 1 { .Folders } else if index == 2 { .Bin } else { .Photos }
+}
+
+pub fn Tab.title(t: Tab) -> str {
+    match t {
+        .Photos => "Photos"
+        .Folders => "Folders"
+        .Bin => "Bin"
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+pub enum MenuKind { None, Sort, More }
+
+@derive(Eq, std.Json)
+pub struct MenuItem {
+    pub option: i32
+    pub label: str
+}
+
+pub fn menu_options() -> Vec<MenuItem> {
+    [
+        MenuItem { option: OPT_ALL, label: "All" },
+        MenuItem { option: OPT_PHOTO, label: "Photo" },
+        MenuItem { option: OPT_VIDEO, label: "Videos" },
+        MenuItem { option: OPT_CAPTURES, label: "Screenshots & screen recordings" },
+        MenuItem { option: OPT_FAVOURITES, label: "Favourites" },
+        MenuItem { option: OPT_STANDARD, label: "Hide customised albums" },
+        MenuItem { option: OPT_NEWEST, label: "Newest first" },
+        MenuItem { option: OPT_OLDEST, label: "Oldest first" },
+    ]
+}
+
+@derive(Copy, Eq)
+pub struct Theme {
+    pub dark: bool
+    pub paper: native.Color
+    pub surface: native.Color
+    pub ink: native.Color
+    pub subtitle: native.Color
+    pub accent: native.Color
+    pub active_bg: native.Color
+    pub pill: native.Color
+    pub tab_active_icon: native.Color
+    pub panel: native.Color
+    pub divider: native.Color
+    pub bar_border: native.Color
+    pub scrim: native.Color
+}
+
+pub fn theme_for(dark: bool) -> Theme {
+    if dark {
+        Theme {
+            dark: true,
+            paper: native.BLACK,
+            surface: native.BLACK,
+            ink: native.rgb(0xF3F6FF),
+            subtitle: native.rgb(0xBFC7D3),
+            accent: native.rgb(0x96C4FF),
+            active_bg: native.rgb(0x216ADB),
+            pill: native.rgb(0x438BFA).fade(0.30),
+            tab_active_icon: native.rgb(0xF3F6FF),
+            panel: native.rgb(0x1E1E1E),
+            divider: native.WHITE.fade(0.14),
+            bar_border: native.rgb(0x2A2A2A),
+            scrim: native.BLACK.fade(0.28),
+        }
+    } else {
+        Theme {
+            dark: false,
+            paper: native.rgb(0xF5F6F8),
+            surface: native.rgb(0xF5F6F8),
+            ink: native.rgb(0x202838),
+            subtitle: native.rgb(0x626B7B),
+            accent: native.rgb(0x1561BE),
+            active_bg: native.rgb(0x216ADB),
+            pill: native.rgb(0x438BFA).fade(0.30),
+            tab_active_icon: native.rgb(0x0A2956),
+            panel: native.rgb(0xFFFFFF),
+            divider: native.BLACK.fade(0.09),
+            bar_border: native.BLACK.fade(0.10),
+            scrim: native.BLACK.fade(0.12),
+        }
+    }
+}
+
+pub fn toggle_filter(mask: u32, option: u32) -> u32 {
+    if option == FILTER_ALL { return FILTER_ALL }
+    if option == FILTER_PHOTO || option == FILTER_VIDEO {
+        if (mask & option) != 0 { return mask & ~option }
+        return (mask & ~(FILTER_PHOTO | FILTER_VIDEO)) | option
+    }
+    mask ^ option
+}
+
+pub fn option_selected(mask: u32, oldest: bool, option: i32) -> bool {
+    if option < 0 { return (option == OPT_OLDEST) == oldest }
+    if option == OPT_ALL { return mask == 0 }
+    (mask & option.to_u32()) != 0
+}
+
+pub fn filter_active(mask: u32, oldest: bool) -> bool {
+    mask != 0 || oldest
+}
+
+pub fn active_filter_icon(mask: u32) -> i32 {
+    if mask == FILTER_PHOTO { return OPT_PHOTO }
+    if mask == FILTER_VIDEO { return OPT_VIDEO }
+    if mask == FILTER_CAPTURES { return OPT_CAPTURES }
+    if mask == FILTER_FAVOURITES { return OPT_FAVOURITES }
+    if mask == FILTER_STANDARD { return OPT_STANDARD }
+    OPT_ALL
+}
+
+priv fn after_colon(directory: str) -> str {
+    for i in 0..directory.len() {
+        if directory[i..i + 1] == ":" { return directory[i + 1..directory.len()].clone() }
+    }
+    directory.clone()
+}
+
+pub fn folder_name(directory: str) -> str {
+    let raw = after_colon(directory)
+    let trimmed = if raw.ends_with("/") { raw[0..raw.len() - 1].clone() } else { raw }
+    if trimmed.is_empty() { return "Storage" }
+    let start: u64 = 0
+    for i in 0..trimmed.len() {
+        if trimmed[i..i + 1] == "/" { start = i + 1 }
+    }
+    trimmed[start..trimmed.len()].clone()
+}
+
+pub fn item_count_label(count: i64, loading: bool) -> str {
+    if loading { return "" }
+    if count == 1 { "1 item" } else { "$count items" }
+}
+
+@derive(Eq, std.Json)
+pub struct GridEvent {
+    pub kind: str = ""
+    pub page: i64 = 0
+    pub folder: str = ""
+    pub count: i64 = 0
+    pub loading: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct State {
+    pub tab: Tab = .Photos
+    pub folder: str = ""
+    pub filters: u32 = 0
+    pub photos_filters: u32 = 0
+    pub oldest: bool = false
+    pub photos_oldest: bool = false
+    pub menu: MenuKind = .None
+    pub item_count: i64 = 0
+    pub loading: bool = true
+    pub reset_seq: u32 = 0
+    pub top_seq: u32 = 0
+}
+
+pub fn State.in_folder(s: State) -> bool { !s.folder.is_empty() }
+
+pub fn State.has_actions(s: State) -> bool { s.tab is .Photos || s.in_folder() }
+
+pub fn State.heading(s: State) -> str {
+    if s.in_folder() { folder_name(s.folder) } else { s.tab.title() }
+}
+
+pub fn State.can_back(s: State) -> bool {
+    !(s.menu is .None) || s.in_folder() || !(s.tab is .Photos)
+}
+
+pub fn State.grid_props(s: State, header_height: f32, footer_height: f32, dark: bool) -> str {
+    let include_photos = (s.filters & FILTER_VIDEO) == 0
+    let include_videos = (s.filters & FILTER_PHOTO) == 0
+    let only_favourites = (s.filters & FILTER_FAVOURITES) != 0
+    let only_captures = (s.filters & FILTER_CAPTURES) != 0
+    let hide_customised = (s.filters & FILTER_STANDARD) != 0
+    let folder = std.json.encode(s.folder)
+    let page = s.tab.index()
+    let oldest = s.oldest
+    let reset = s.reset_seq
+    let top_seq = s.top_seq
+    let filters = s.filters
+    "{\"page\":$page,\"folder\":$folder,\"filters\":$filters,\"oldest\":$oldest,\"includePhotos\":$include_photos,\"includeVideos\":$include_videos,\"onlyFavourites\":$only_favourites,\"onlyCaptures\":$only_captures,\"hideCustomised\":$hide_customised,\"headerHeight\":$header_height,\"footerHeight\":$footer_height,\"dark\":$dark,\"resetSeq\":$reset,\"topSeq\":$top_seq}"
+}

@@ -1,0 +1,21 @@
+namespace app
+
+pub fn draw_shade(mut v: native.View<Msg>, header_height: f32, theme: Theme) {
+    v.col("shade", native.Style {
+        position: .Absolute,
+        left: 0.0,
+        right: 0.0,
+        top: 0.0,
+        height: header_height,
+        background: theme.surface,
+    }) { v =>
+        v.space("border", native.Style {
+            position: .Absolute,
+            left: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            height: 1.0,
+            background: theme.bar_border,
+        })
+    }
+}

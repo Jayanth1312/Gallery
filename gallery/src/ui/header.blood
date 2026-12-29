@@ -1,0 +1,87 @@
+namespace app
+
+pub fn draw_header(mut v: native.View<Msg>, s: State, top: f32, theme: Theme) {
+    let in_folder = s.in_folder()
+    let has_actions = s.has_actions()
+    let active = filter_active(s.filters, s.oldest)
+    let filter_icon_opt = active_filter_icon(s.filters)
+    let count_text = item_count_label(s.item_count, s.loading)
+
+    v.row("header", native.Style {
+        position: .Absolute,
+        left: 0.0,
+        right: 0.0,
+        top,
+        height: HEADER_HEIGHT,
+        padding_left: if in_folder { 6.0 } else { 16.0 },
+        padding_right: 6.0,
+        align: .Center,
+    }) { v =>
+        if in_folder {
+            v.col("back", native.Style {
+                width: 48.0,
+                height: 48.0,
+                align: .Center,
+                justify: .Center,
+                radius: 24.0,
+                press_opacity: 0.45,
+            }) { v =>
+                v.label("Back to folders")
+                v.on_press(.Back)
+                draw_back_icon(mut v, "icon", 22.0, theme.ink)
+            }
+        }
+        v.col("titles", native.Style { flex: 1.0, justify: .Center }) { v =>
+            v.lines("title", s.heading(), 1, native.Style {
+                color: theme.ink,
+                font_size: 19.0,
+                weight: .Medium,
+            })
+            if has_actions && !count_text.is_empty() {
+                v.lines("subtitle", count_text, 1, native.Style {
+                    color: theme.subtitle,
+                    font_size: 13.0,
+                })
+            }
+        }
+        if has_actions {
+            v.col("sort", native.Style {
+                width: 48.0,
+                height: 48.0,
+                align: .Center,
+                justify: .Center,
+                press_opacity: 0.6,
+            }) { v =>
+                v.label("Sort and filter")
+                v.on_press(.ToggleMenu(.Sort))
+                v.col("pill", native.Style {
+                    width: 36.0,
+                    height: 36.0,
+                    radius: 18.0,
+                    align: .Center,
+                    justify: .Center,
+                    background: if active { theme.active_bg } else { native.CLEAR },
+                }) { v =>
+                    let icon_color = if active { native.WHITE } else { theme.ink }
+                    if filter_icon_opt == OPT_ALL {
+                        draw_sort_icon(mut v, "icon", 21.0, icon_color)
+                    } else {
+                        draw_option_icon(mut v, "icon", filter_icon_opt, 21.0, icon_color)
+                    }
+                }
+            }
+            v.col("more", native.Style {
+                width: 48.0,
+                height: 48.0,
+                align: .Center,
+                justify: .Center,
+                radius: 24.0,
+                press_opacity: 0.45,
+            }) { v =>
+                v.label("More options")
+                v.on_press(.ToggleMenu(.More))
+                draw_more_icon(mut v, "icon", 22.0, theme.ink)
+            }
+        }
+    }
+}

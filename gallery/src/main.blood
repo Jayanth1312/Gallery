@@ -1,26 +1,155 @@
 namespace app
 
-@derive(Eq, std.Json)
-pub struct State {}
-
 @derive(Eq)
-pub enum Msg { Ready }
+pub enum Msg {
+    SelectTab(Tab)
+    ToggleMenu(MenuKind)
+    DismissMenu
+    ChooseOption(i32)
+    Back
+    GridChanged(str)
+}
 
-pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {}
-
-pub fn draw(s: State, mut v: native.View<Msg>) {
-    let top = v.env.top
-    let bottom = v.env.bottom
-    let paper = if v.env.dark { native.BLACK } else { native.rgb(0xF5F6F8) }
-    v.col("photos", native.Style { flex: 1.0, padding_bottom: bottom, background: paper }) { v =>
-        v.native("timeline", "GalleryGrid", "{}", native.Style { flex: 1.0 }) { v => }
-        v.native("shade", "GalleryShade", "{}", native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 0.0, height: top + 52.0 }) { v => }
-        v.native("header", "FolderHeader", "{\"title\":\"Photos\"}", native.Style { position: .Absolute, left: 0.0, right: 0.0, top: top, height: 52.0 }) { v => }
-        v.native("tabs", "GalleryBar", "{}", native.Style { position: .Absolute, left: 0.0, right: 0.0, bottom: bottom, height: 64.0 }) { v => }
+pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
+    match move msg {
+        .SelectTab(next) => {
+            s.menu = .None
+            if s.tab == next && !s.in_folder() {
+                s.top_seq += 1
+                return
+            }
+            s.tab = next
+            s.folder = ""
+            if next is .Photos {
+                s.filters = s.photos_filters
+                s.oldest = s.photos_oldest
+            } else {
+                s.filters = FILTER_ALL
+                s.oldest = false
+            }
+            s.item_count = 0
+            s.loading = true
+        }
+        .ToggleMenu(kind) => {
+            if !s.has_actions() { return }
+            if s.menu == kind { s.menu = .None } else { s.menu = kind }
+        }
+        .DismissMenu => {
+            s.menu = .None
+        }
+        .ChooseOption(option) => {
+            if option < 0 {
+                let next_oldest = option == OPT_OLDEST
+                if s.oldest != next_oldest {
+                    s.oldest = next_oldest
+                    if s.tab is .Photos && !s.in_folder() { s.photos_oldest = next_oldest }
+                    s.reset_seq += 1
+                }
+            } else {
+                let next_mask = toggle_filter(s.filters, option.to_u32())
+                if s.filters != next_mask {
+                    s.filters = next_mask
+                    if s.tab is .Photos && !s.in_folder() { s.photos_filters = next_mask }
+                    s.reset_seq += 1
+                }
+                if option == OPT_ALL { s.menu = .None }
+            }
+        }
+        .Back => {
+            if !(s.menu is .None) {
+                s.menu = .None
+            } else if s.in_folder() {
+                s.folder = ""
+                s.tab = .Folders
+                s.filters = FILTER_ALL
+                s.oldest = false
+                s.item_count = 0
+                s.loading = true
+            } else if !(s.tab is .Photos) {
+                s.tab = .Photos
+                s.filters = s.photos_filters
+                s.oldest = s.photos_oldest
+                s.item_count = 0
+                s.loading = true
+            }
+        }
+        .GridChanged(body) => {
+            let ev = std.json.decode<GridEvent>(body) catch { _ => return }
+            if ev.kind == "open_folder" {
+                s.menu = .None
+                s.tab = .Folders
+                s.folder = move ev.folder
+                s.filters = FILTER_ALL
+                s.oldest = false
+                s.item_count = 0
+                s.loading = true
+            } else if ev.kind == "restore_page" {
+                if !s.in_folder() {
+                    let next = tab_from_index(ev.page)
+                    s.tab = next
+                    if next is .Photos {
+                        s.filters = s.photos_filters
+                        s.oldest = s.photos_oldest
+                    } else {
+                        s.filters = FILTER_ALL
+                        s.oldest = false
+                    }
+                }
+            } else if ev.kind == "count" {
+                s.item_count = ev.count
+                s.loading = ev.loading
+            }
+        }
     }
 }
 
-test "photos has a separate header" {
-    let t = native.Test.open<State, Msg>(State {}, draw, on)
-    assert t.prop("photos/header", "title") == "Photos"
+pub fn draw(s: State, mut v: native.View<Msg>) {
+    draw_gallery(s, mut v)
+}
+
+priv fn open_gallery() -> native.Test<State, Msg> {
+    let env = native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0, top: 28.0, bottom: 24.0 }
+    native.Test.open_in<State, Msg>(State {}, env, draw, on)
+}
+
+test "photos header and bottom bar render in Blood" {
+    let t = open_gallery()
+    assert t.has("root/gallery/photos/timeline")
+    assert t.has("root/gallery/photos/shade")
+    assert t.text("root/gallery/photos/header/titles/title") == "Photos"
+    assert t.has("root/gallery/photos/header/sort")
+    assert t.has("root/gallery/photos/header/more")
+    assert t.has("root/gallery/photos/tabs/Photos")
+    assert t.has("root/gallery/photos/tabs/Folders")
+    assert t.has("root/gallery/photos/tabs/Bin")
+}
+
+test "tab switching and folder navigation update header and back stack" {
+    let t = open_gallery()
+    t.tap("root/gallery/photos/tabs/Folders")
+    assert t.text("root/gallery/photos/header/titles/title") == "Folders"
+    assert !t.has("root/gallery/photos/header/sort")
+    t.view_event("root/gallery/photos/timeline", "onGalleryState", "{\"kind\":\"open_folder\",\"folder\":\"primary:DCIM/Camera/\"}")
+    assert t.text("root/gallery/photos/header/titles/title") == "Camera"
+    assert !t.has("root/gallery/photos/tabs")
+    assert t.has("root/gallery/photos/header/back")
+    assert t.has("root/gallery/photos/header/sort")
+    t.back()
+    assert t.text("root/gallery/photos/header/titles/title") == "Folders"
+    assert t.has("root/gallery/photos/tabs")
+    t.back()
+    assert t.text("root/gallery/photos/header/titles/title") == "Photos"
+}
+
+test "sort and filter menu updates mask and props sent to GalleryGrid" {
+    let t = open_gallery()
+    t.tap("root/gallery/photos/header/sort")
+    assert t.has("root/gallery/photos/menu_panel")
+    t.tap("root/gallery/photos/menu_panel/opt_2")
+    assert t.prop("root/gallery/photos/timeline", "includePhotos") == "false"
+    assert t.prop("root/gallery/photos/timeline", "includeVideos") == "true"
+    t.tap("root/gallery/photos/menu_panel/opt_0")
+    assert !t.has("root/gallery/photos/menu_panel")
+    assert t.prop("root/gallery/photos/timeline", "includePhotos") == "true"
+    assert t.prop("root/gallery/photos/timeline", "includeVideos") == "true"
 }

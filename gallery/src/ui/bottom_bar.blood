@@ -1,0 +1,57 @@
+namespace app
+
+pub fn draw_bottom_bar(mut v: native.View<Msg>, s: State, bottom: f32, theme: Theme) {
+    let tabs: Vec<Tab> = [.Photos, .Folders, .Bin]
+    v.row("tabs", native.Style {
+        position: .Absolute,
+        left: 0.0,
+        right: 0.0,
+        bottom,
+        height: BAR_HEIGHT,
+        background: theme.surface,
+        align: .Center,
+    }) { v =>
+        v.space("border", native.Style {
+            position: .Absolute,
+            left: 0.0,
+            right: 0.0,
+            top: 0.0,
+            height: 1.0,
+            background: theme.bar_border,
+        })
+        for tab in tabs {
+            let selected = s.tab == tab
+            let title = tab.title()
+            let key = title
+            v.col(key, native.Style {
+                flex: 1.0,
+                height: BAR_HEIGHT,
+                align: .Center,
+                padding_top: 5.0,
+                press_opacity: 0.65,
+            }) { v =>
+                v.role(.Tab)
+                v.selected(selected)
+                v.label(title)
+                v.on_press(.SelectTab(tab))
+                v.col("pill", native.Style {
+                    width: 58.0,
+                    height: 32.0,
+                    radius: 16.0,
+                    align: .Center,
+                    justify: .Center,
+                    background: if selected { theme.pill } else { native.CLEAR },
+                }) { v =>
+                    let icon_color = if selected && !theme.dark { theme.tab_active_icon } else { theme.ink }
+                    draw_tab_icon(mut v, "icon", tab, selected, icon_color)
+                }
+                v.text("label", title, native.Style {
+                    color: theme.ink,
+                    font_size: 12.0,
+                    weight: if selected { .Bold } else { .Regular },
+                    margin_top: 2.0,
+                })
+            }
+        }
+    }
+}

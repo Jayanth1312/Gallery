@@ -1,5 +1,6 @@
-# Local toolchain
+# Local toolchain and upstream checkout
 .tools/
+blood-native/
 
 # Build output and generated artifacts
 build/
