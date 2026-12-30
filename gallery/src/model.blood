@@ -285,9 +285,10 @@ pub fn State.grid_props(s: State, header_height: f32, footer_height: f32, dark: 
     let oldest = s.oldest
     let reset = s.reset_seq
     let top_seq = s.top_seq
+    let block_paging = s.selecting || !(s.menu is .None) || s.nested()
     let folder_sort = s.folder_sort
     let filters = s.filters
     let command = std.json.encode(s.grid_command)
     let seq = s.command_seq
-    "{\"command\":$command,\"commandSeq\":$seq,\"page\":$page,\"folderSort\":$folder_sort,\"folder\":$folder,\"filters\":$filters,\"oldest\":$oldest,\"includePhotos\":$include_photos,\"includeVideos\":$include_videos,\"onlyFavourites\":$only_favourites,\"onlyCaptures\":$only_captures,\"hideCustomised\":$hide_customised,\"headerHeight\":$header_height,\"footerHeight\":$footer_height,\"dark\":$dark,\"resetSeq\":$reset,\"topSeq\":$top_seq}"
+    "{\"blockPaging\":$block_paging,\"command\":$command,\"commandSeq\":$seq,\"page\":$page,\"folderSort\":$folder_sort,\"folder\":$folder,\"filters\":$filters,\"oldest\":$oldest,\"includePhotos\":$include_photos,\"includeVideos\":$include_videos,\"onlyFavourites\":$only_favourites,\"onlyCaptures\":$only_captures,\"hideCustomised\":$hide_customised,\"headerHeight\":$header_height,\"footerHeight\":$footer_height,\"dark\":$dark,\"resetSeq\":$reset,\"topSeq\":$top_seq}"
 }

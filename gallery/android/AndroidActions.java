@@ -387,7 +387,7 @@ final class AndroidActions extends FrameLayout {
             }
             if (next == timestamp) return;
             timestamp = next;
-            dates().edit().putLong(Long.toString(id),next).apply();
+            CaptureDates.apply(dates().edit().putLong(Long.toString(id),next));
             publish();
             activity.dateChanged();
         } catch (IllegalArgumentException invalid) {

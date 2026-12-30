@@ -54,7 +54,11 @@ pub fn gallery_patch(old: [i64], delta: [i64], ids: [i64], mut work: [i32]) -> i
     for i in 0..delta.len / 6 {
         let id = delta[i*6]
         let j: u64 = 0
-        while j < n && ids[j] < id { j += 1 }
+        let end = n
+        while j < end {
+            let mid = (j + end) / 2
+            if ids[mid] < id { j = mid + 1 } else { end = mid }
+        }
         if j == n || ids[j] != id || work[j] >= 0 { return -1 }
         work[j] = i.to_i32()
     }

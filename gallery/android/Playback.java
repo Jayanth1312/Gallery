@@ -246,17 +246,18 @@ final class Playback {
         try {
             PixelCopy.request(surface,frame,status -> {
                 if (status!=PixelCopy.SUCCESS || closed) { frame.recycle(); failed(); return; }
+                int maxWidth=dp(136), maxHeight=dp(150);
                 writer.execute(() -> {
                     try {
                         Uri image=saveFrame(host.getContentResolver(),frame);
+                        int width=frame.getWidth(),height=frame.getHeight();
+                        float fit=Math.min(1f,Math.min((float)maxWidth/width,(float)maxHeight/height));
+                        Bitmap small=Bitmap.createScaledBitmap(frame,Math.max(1,Math.round(width*fit)),
+                            Math.max(1,Math.round(height*fit)),true);
+                        if (small!=frame) frame.recycle();
                         main.post(() -> {
                             saving=false;
-                            if (closed) { frame.recycle(); return; }
-                            int width=frame.getWidth(),height=frame.getHeight();
-                            float fit=Math.min(1f,Math.min((float)dp(136)/width,(float)dp(150)/height));
-                            Bitmap small=Bitmap.createScaledBitmap(frame,Math.max(1,Math.round(width*fit)),
-                                Math.max(1,Math.round(height*fit)),true);
-                            if (small!=frame) frame.recycle();
+                            if (closed) { small.recycle(); return; }
                             ViewGroup.LayoutParams bounds=preview.getLayoutParams();
                             bounds.width=small.getWidth()+dp(6);
                             bounds.height=small.getHeight()+dp(6);

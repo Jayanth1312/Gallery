@@ -32,15 +32,24 @@ Update-GalleryHost ./java/Renderer.java 'appearance(n,v);' 'appearance(n,v);
         }
         if ("ViewerBridge".equals(n.kind)) ((AndroidActions)root).connect(n.id,num(n,"seq",0),str(n,"action"),Boolean.TRUE.equals(n.props.get("blocked")));'
 Update-GalleryHost ./java/Renderer.java 'case "ExpoVideo": return new Film(n);' 'case "MediaStoreBridge":
-                MediaStoreBridge grid = context instanceof VideoBridge ? ((VideoBridge)context).openAlbum() : ((MainActivity)context).gallery;
+                if (context instanceof MainActivity) {
+                    GalleryPager pager = ((MainActivity)context).gallery;
+                    pager.listener = (kind, page, folder, count, loading) ->
+                        send(n, "topGalleryState", "kind", kind, "page", page, "folder", folder, "count", count, "loading", loading, "system_prompt", pager.current().systemPrompt);
+                    return pager;
+                }
+                MediaStoreBridge grid = ((VideoBridge)context).openAlbum();
                 grid.listener = (kind, page, folder, count, loading) ->
                     send(n, "topGalleryState", "kind", kind, "page", page, "folder", folder, "count", count, "loading", loading, "system_prompt", grid.systemPrompt);
-                if (!(context instanceof MainActivity)) grid.announceAlbum();
+                grid.announceAlbum();
                 return grid;
             case "ExpoVideo": return new Film(n);'
 Update-GalleryHost ./java/Renderer.java '((Film)v).load(str(n,"player"));' '((Film)v).load(str(n,"player"));
-        } else if (v instanceof MediaStoreBridge) {
-            ((MediaStoreBridge)v).sync(
+        } else if (v instanceof MediaStoreBridge || v instanceof GalleryPager) {
+            MediaStoreBridge grid = v instanceof GalleryPager ? ((GalleryPager)v).select(
+                num(n,"page",0),str(n,"folder"),Boolean.TRUE.equals(props.get("blockPaging")),
+                num(n,"resetSeq",0),num(n,"topSeq",0),num(n,"commandSeq",0)) : (MediaStoreBridge)v;
+            grid.sync(
                 num(n,"page",0),
                 num(n,"folderSort",100),
                 str(n,"folder"),
@@ -56,15 +65,15 @@ Update-GalleryHost ./java/Renderer.java '((Film)v).load(str(n,"player"));' '((Fi
                 num(n,"resetSeq",0),
                 num(n,"topSeq",0)
             );
-            ((MediaStoreBridge)v).command(num(n,"commandSeq",0),str(n,"command"));'
+            grid.command(num(n,"commandSeq",0),str(n,"command"));'
 Update-GalleryHost ./java/Renderer.java '                paint.setStyle(Paint.Style.FILL);' '                if (child.props.containsKey("fillRule") && num(child,"fillRule",1) == 0) path.setFillType(Path.FillType.EVEN_ODD);
                 paint.setStyle(Paint.Style.FILL);'
 Update-GalleryHost ./java/Renderer.java 'float x=0,y=0,cx=0,cy=0;' 'float x=0,y=0,cx=0,cy=0,sx=0,sy=0;'
 Update-GalleryHost ./java/Renderer.java "if (op=='Z' || op=='z') { out.close(); continue; }" "if (op=='Z' || op=='z') { out.close(); x=sx; y=sy; cx=sx; cy=sy; continue; }"
 Update-GalleryHost ./java/Renderer.java "if(upper=='M') { out.moveTo(endX,endY); op=relative?'l':'L'; }" "if(upper=='M') { out.moveTo(endX,endY); sx=endX; sy=endY; op=relative?'l':'L'; }"
 Update-GalleryHost ./java/MainActivity.java 'private Engine engine;' 'private Engine engine;
-    MediaStoreBridge gallery;'
-Update-GalleryHost ./java/MainActivity.java 'renderer = new Renderer(root,engine);' 'gallery = new MediaStoreBridge(this);
+    GalleryPager gallery;'
+Update-GalleryHost ./java/MainActivity.java 'renderer = new Renderer(root,engine);' 'gallery = new GalleryPager(this);
         renderer = new Renderer(root,engine);'
 Update-GalleryHost ./java/MainActivity.java 'devices.onRequestPermissionsResult(request,names,results);' 'if (request == MediaStoreBridge.ACCESS) { gallery.refresh(); return; }
         devices.onRequestPermissionsResult(request,names,results);'

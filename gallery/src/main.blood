@@ -168,7 +168,11 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         }
         .GridChanged(body) => {
             let ev = std.json.decode<GridEvent>(body) catch { _ => return }
-            if ev.kind == "photo_selection" {
+            if ev.kind == "switch_tab" {
+                if !s.nested() && !s.selecting && s.menu is .None && (ev.page == 0 || ev.page == 1) {
+                    on(mut s,.SelectTab(tab_from_index(ev.page)),mut cmds)
+                }
+            } else if ev.kind == "photo_selection" {
                 s.photo_selection = ev.count == 1
             } else if ev.kind == "selection" {
                 s.selecting = ev.count >= 0
@@ -214,6 +218,22 @@ test "photos header and bottom bar render in Blood" {
     assert t.has("root/gallery/photos/tabs/Photos")
     assert t.has("root/gallery/photos/tabs/Folders")
     assert !t.has("root/gallery/photos/tabs/Bin")
+}
+
+test "swipes and taps share tab navigation and preserve Photos filters" {
+    let t = open_gallery()
+    t.tap("root/gallery/photos/header/sort")
+    t.tap("root/gallery/photos/menu_panel/opt_2")
+    t.tap("root/gallery/photos/menu_scrim")
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"switch_tab\",\"page\":1}")
+    assert t.text("root/gallery/photos/header/titles/title") == "Folders"
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"switch_tab\",\"page\":0}")
+    assert t.text("root/gallery/photos/header/titles/title") == "Photos"
+    assert t.prop("root/gallery/photos/timeline","includePhotos") == "false"
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":1}")
+    assert t.prop("root/gallery/photos/timeline","blockPaging") == "true"
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"switch_tab\",\"page\":1}")
+    assert t.prop("root/gallery/photos/timeline","page") == "0"
 }
 
 test "tab switching and folder navigation update header and back stack" {

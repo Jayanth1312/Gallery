@@ -49,6 +49,49 @@ final class MediaStoreBridge extends ListView {
     private CancellationSignal querySignal, warmSignal;
     private Runnable deferredWarm;
     private FolderLookup lookup;
+    MediaStoreBridge folderPage;
+
+    boolean canPage() {
+        return !selection.active() && zoom==null && !zoomTouch && !inFolder() && (page==0 || page==1);
+    }
+
+    void prepareFolderPage() {
+        if (folderPage==null || folderPage.initialized || !initialized) return;
+        cancelWarmup();
+        folderPage.sync(1,folderSort,"",false,true,true,false,false,false,
+            headerHeight,footerHeight,dark,lastResetSeq,lastTopSeq);
+    }
+
+    boolean readyForSlide() {
+        if (!initialized || getChildCount()==0 || isLayoutRequested() || (scanning && !(rows instanceof MediaIndex))) return false;
+        // Give cold cover decodes a chance to land before the first tap reveals them.
+        if (page==1 && rows instanceof MediaIndex && ((MediaIndex)rows).scan.cards) {
+            for (int i=0;i<getChildCount();i++) {
+                View child = getChildAt(i);
+                if (!(child instanceof LinearLayout)) continue;
+                LinearLayout strip = (LinearLayout)child;
+                for (int j=0;j<strip.getChildCount();j++) {
+                    View cell = strip.getChildAt(j);
+                    if (!(cell instanceof Card) || cell.getVisibility()!=VISIBLE) continue;
+                    Tile cover = ((Card)cell).cover;
+                    if (cover.current!=null && cover.bitmap==null && !cover.failed) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    // Sequence numbers belong to the shared Blood screen. Never replay a command
+    // or a scroll-to-top request that occurred on the other page.
+    void activate(int reset,int top,int command) {
+        lastResetSeq=reset;
+        lastTopSeq=top;
+        commandSeq=command;
+        if (!initialized) return;
+        if (!scanning && captureDates.stale()) dateChanged();
+        else if (!scanning && media()!=null && favourites.needsReload()) onStarChanged();
+        announceAlbum();
+    }
 
     // One integer per media item. Reuse the immutable Photos records instead
     // of keeping a second full scan or decoding every thumbnail.
@@ -114,6 +157,7 @@ final class MediaStoreBridge extends ListView {
     }
 
     private void warmFolders(MediaIndex.Scan library,int access,int sort) {
+        if (folderPage!=null && folderPage.initialized) return;
         if (closed || stopped || pending.pending() || scanning || warmSignal!=null ||
                 tabs.get(1,0,false)!=null || activity instanceof VideoBridge) return;
         CancellationSignal signal = warmSignal = new CancellationSignal();
@@ -131,7 +175,13 @@ final class MediaStoreBridge extends ListView {
                     if (closed || pending.pending()) return;
                     lookup=grouped;
                     tabs.put(1,overview);
-                    previews.warmCovers(overview);
+                    if (folderPage==null) previews.warmCovers(overview);
+                    else if (!folderPage.initialized) {
+                        folderPage.tabs.put(1,overview);
+                        folderPage.sync(1,sort,"",false,true,true,false,false,false,
+                            headerHeight,footerHeight,dark,lastResetSeq,lastTopSeq);
+                        folderPage.lookup=grouped;
+                    }
                 });
             } catch (RuntimeException unavailable) {
                 activity.runOnUiThread(() -> { if (signal==warmSignal) warmSignal=null; });
@@ -232,6 +282,7 @@ final class MediaStoreBridge extends ListView {
 
     private int page, folderSort = 100;
     private final Favourites favourites;
+    private final CaptureDates captureDates = new CaptureDates();
     private String folder = "";
     private boolean oldest;
     private boolean includePhotos = true, includeVideos = true;
@@ -508,7 +559,7 @@ final class MediaStoreBridge extends ListView {
                             if (item.video && step>=dp(50)) {
                                 float x = l+dp(4), base = y+cell-dp(5);
                                 video.setColor(0x96000000);
-                                c.drawRoundRect(x,base-dp(17),x+video.measureText(item.duration)+dp(21),
+                                c.drawRoundRect(x,base-dp(17),x+item.durationWidth(video)+dp(21),
                                     base,dp(4),dp(4),video);
                                 video.setColor(Color.WHITE);
                                 c.drawText("\u25b6",x+dp(4),base-dp(4),video);
@@ -629,19 +680,22 @@ final class MediaStoreBridge extends ListView {
         cancel.recycle();
     }
 
-    MediaStoreBridge(Activity activity) {
+    MediaStoreBridge(Activity activity) { this(activity,null); }
+
+    MediaStoreBridge(Activity activity,MediaStoreBridge sibling) {
         super(activity);
         this.activity = activity;
         resolver = activity.getContentResolver();
         favourites = new Favourites(activity.getSharedPreferences("gallery-stars",0),true);
-        MediaStoreBridge parent = activity instanceof VideoBridge ? ((VideoBridge)activity).grid() : null;
+        MediaStoreBridge parent = activity instanceof VideoBridge ? ((VideoBridge)activity).grid() : sibling;
         previews = new BitmapBridge(activity,parent==null ? null : parent.previews);
         resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, changes);
         resolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, changes);
         resolver.registerContentObserver(PRIMARY_IMAGES, true, changes);
         resolver.registerContentObserver(PRIMARY_VIDEOS, true, changes);
-        if (!(activity instanceof VideoBridge)) scanner.execute(() -> discardLegacyPositions(activity.getPreferences(0)));
-        if (activity instanceof VideoBridge) dark=isSystemDark();
+        if (!(activity instanceof VideoBridge) && sibling==null)
+            scanner.execute(() -> discardLegacyPositions(activity.getPreferences(0)));
+        if (activity instanceof VideoBridge || sibling!=null) dark=isSystemDark();
         else applyTheme(isSystemDark());
         setDivider(null);
         setVerticalScrollBarEnabled(false);
@@ -728,7 +782,8 @@ final class MediaStoreBridge extends ListView {
               int resetSeq, int topSeq) {
         String normalizedFolder = nextFolder == null ? "" : nextFolder;
         boolean navChanged = initialized && (page != nextPage || !folder.equals(normalizedFolder));
-        boolean sortChanged = folderSort != nextSort;
+        boolean sortChanged = nextPage==1 && folderSort != nextSort;
+        boolean seeded = !initialized && nextPage==1 && normalizedFolder.isEmpty() && tabs.get(1,0,false)!=null;
         folderSort = nextSort;
         boolean queryChanged = sortChanged || !initialized || navChanged || oldest != nextOldest
             || includePhotos != photos || includeVideos != videos
@@ -778,7 +833,7 @@ final class MediaStoreBridge extends ListView {
             tabs.put(1,sorted);
             show(sorted);
         } else if (queryChanged) {
-            refresh(true, navChanged);
+            refresh(true, navChanged || seeded);
         } else if (shouldScrollTop) {
             smoothScrollToPosition(0);
         }
@@ -956,6 +1011,16 @@ final class MediaStoreBridge extends ListView {
         final boolean video, cover;
         final String key, duration;
         final int index;
+        private float measuredSize, measuredWidth;
+
+        float durationWidth(Paint paint) {
+            if (measuredSize!=paint.getTextSize()) {
+                measuredSize=paint.getTextSize();
+                measuredWidth=paint.measureText(duration);
+            }
+            return measuredWidth;
+        }
+
         Item(Uri uri, boolean video, long modified, long millis, boolean cover, int index) {
             this.uri = uri;
             this.video = video;
@@ -993,11 +1058,24 @@ final class MediaStoreBridge extends ListView {
 
     static final class Row {
         String period;
-        final List<Folder> folders = new ArrayList<>(FOLDER_COLUMNS);
+        final List<Folder> folders;
         final String text;
         final boolean message;
-        final List<Item> items = new ArrayList<>(COLUMNS);
-        Row(String text, boolean message) { this.text = text; this.message = message; }
+        final List<Item> items;
+
+        Row(String text, boolean message) {
+            this.text = text;
+            this.message = message;
+            folders = Collections.emptyList();
+            items = Collections.emptyList();
+        }
+
+        Row(int size, boolean cards) {
+            text = null;
+            message = false;
+            folders = cards ? new ArrayList<>(size) : Collections.emptyList();
+            items = new ArrayList<>(size);
+        }
     }
 
     // The shared scan must still contain every album for Folders and Favourites.
@@ -1072,7 +1150,7 @@ final class MediaStoreBridge extends ListView {
         final boolean starsChanged = favourites.needsReload();
         if (starsChanged) {
             tabs.starsChanged();
-            lookup=null;
+            // Folder membership is unchanged. select() reapplies current stars.
         }
         final int sort = folderSort;
         if (navigation) {
@@ -1175,12 +1253,13 @@ final class MediaStoreBridge extends ListView {
                     for (long id : retryIds) unpublished.add(id,now);
                 }
                 scheduleChanges();
-                if (complete && page==0 && path==null && retryIds==null && !pending.pending()) {
+                if (complete && page==0 && path==null && retryIds==null && !pending.pending()
+                        && (folderPage==null || !folderPage.initialized)) {
                     deferredWarm=() -> {
                         deferredWarm=null;
                         if (run==generation) warmFolders(ready.scan,access,sort);
                     };
-                    postDelayed(deferredWarm,live ? 1500 : previews.constrained ? 900 : 160);
+                    postDelayed(deferredWarm,folderPage!=null ? 80 : live ? 1500 : previews.constrained ? 900 : 160);
                 }
                 if (complete && path!=null && activity instanceof VideoBridge && !isAttachedToWindow())
                     previews.prefetch(ready,0,Math.min(3,ready.size()),true);
@@ -1191,7 +1270,7 @@ final class MediaStoreBridge extends ListView {
     private void readCollections(int access,MediaIndex.Scan scan,CancellationSignal signal,
                                  boolean trash,String path,long[] ids) {
         signal.throwIfCanceled();
-        Map<String,?> dates=activity.getSharedPreferences("capture_dates",0).getAll();
+        Map<String,?> dates=captureDates.snapshot(activity);
         try {
             if ((access & 5)!=0) read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,false,scan,signal,trash,path,ids,dates);
             if ((access & 6)!=0) read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true,scan,signal,trash,path,ids,dates);
@@ -1427,8 +1506,11 @@ final class MediaStoreBridge extends ListView {
             if (getItemViewType(i) == 4) {
                 LinearLayout links = old == null ? shortcuts() : (LinearLayout) old;
                 links.setPadding(dp(16), headerHeight + dp(6), dp(16), dp(14));
-                styleShortcut((TextView) links.getChildAt(0));
-                styleShortcut((TextView) links.getChildAt(2));
+                if (!Boolean.valueOf(dark).equals(links.getTag())) {
+                    styleShortcut((TextView) links.getChildAt(0));
+                    styleShortcut((TextView) links.getChildAt(2));
+                    links.setTag(dark);
+                }
                 return links;
             }
             Row row = getItem(i);
@@ -1627,6 +1709,9 @@ final class MediaStoreBridge extends ListView {
 
         void bind(Item item) {
             if (item == current && item != null && bitmap != null) return;
+            // A dense page can hold more tiles than the bitmap LRU. Rebinding
+            // the same media version must not replace its live pixels with gray.
+            boolean sameImage = bitmap!=null && item!=null && current!=null && current.key.equals(item.key);
             previews.detach(this);
             current = item;
             setVisibility(item == null ? INVISIBLE : VISIBLE);
@@ -1634,6 +1719,7 @@ final class MediaStoreBridge extends ListView {
             setContentDescription(item.video ? "Video" : "Photo");
             label = item.video ? "\u25b6 " + item.duration : "";
             if (item.video && !item.cover) labelWidth=paint.measureText(label);
+            if (sameImage) { invalidate(); return; }
             Bitmap held = bindingZoom==null ? null : bindingZoom.visible.get(item.index);
             if (held!=null) display(held);
             else previews.bind(this, item);
@@ -1858,11 +1944,24 @@ final class MediaIndex extends AbstractList<Row> {
     private final DateTimeFormatter older = DateTimeFormatter.ofPattern("d MMM yyyy");
     private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMM yyyy");
 
-    private String period(int pos) {
+    // Dense rows only need a label when the first tile crosses a local month or year.
+    private long periodStart, periodEnd;
+    private String periodLabel;
+
+    private String period(int slot, int pos) {
         long time = scan.data[order[pos]*STRIDE+1];
-        if (time<=0) return "Unknown date";
-        LocalDate date = Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
-        return columns>=14 ? Integer.toString(date.getYear()) : date.format(MONTH);
+        long previous = slot==0 ? 0 : scan.data[order[start(slot-1)]*STRIDE+1];
+        if (time<=0) return slot==0 || previous>0 ? "Unknown date" : null;
+        if (time<periodStart || time>=periodEnd) {
+            LocalDate date = Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
+            boolean yearly = columns>=14;
+            LocalDate begin = yearly ? date.withDayOfYear(1) : date.withDayOfMonth(1);
+            LocalDate end = yearly ? begin.plusYears(1) : begin.plusMonths(1);
+            periodStart = begin.atStartOfDay(zone).toInstant().toEpochMilli();
+            periodEnd = end.atStartOfDay(zone).toInstant().toEpochMilli();
+            periodLabel = yearly ? Integer.toString(date.getYear()) : date.format(MONTH);
+        }
+        return previous>0 && previous>=periodStart && previous<periodEnd ? null : periodLabel;
     }
     private final LruCache<Integer,Row> window = new LruCache<>(48);
     private static final Row SPACE = new Row("", false);
@@ -2105,12 +2204,9 @@ final class MediaIndex extends AbstractList<Row> {
             }
             row = new Row(title, false);
         } else {
-            row = new Row(null, false);
-            if (columns>MediaStoreBridge.COLUMNS) {
-                String label = period(pos);
-                if (slot==0 || !label.equals(period(start(slot-1)))) row.period = label;
-            }
             int end = start(slot+1);
+            row = new Row(end-pos,scan.cards);
+            if (columns>MediaStoreBridge.COLUMNS) row.period = period(slot,pos);
             for (int i=pos; i<end; i++) {
                 int p = order[i]*STRIDE;
                 if (scan.cards) {
@@ -2122,6 +2218,30 @@ final class MediaIndex extends AbstractList<Row> {
         }
         window.put(index, row);
         return row;
+    }
+}
+
+// Each serial scanner owns its snapshot. Both date editors invalidate all
+// scanners after apply() publishes the new in-memory preference values.
+final class CaptureDates {
+    private static volatile Object revision = new Object();
+    private volatile Object seen;
+    private Map<String,?> values;
+
+    static void apply(SharedPreferences.Editor edit) {
+        edit.apply();
+        revision = new Object();
+    }
+
+    boolean stale() { return seen!=null && seen!=revision; }
+
+    Map<String,?> snapshot(Context context) {
+        Object current = revision;
+        if (seen!=current) {
+            values = context.getSharedPreferences("capture_dates",0).getAll();
+            seen = current;
+        }
+        return values;
     }
 }
 

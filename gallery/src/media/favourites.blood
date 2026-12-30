@@ -24,8 +24,13 @@ pub fn gallery_stars(mut records: [i64], pairs: [i64]) {
 pub fn gallery_star_set(mut pairs: [i64], id: i64, value: i32) -> i32 {
     if pairs.len < 2 { return 0 }
     let end = pairs.len - 2
-    let i: u64 = 0
-    while i < end && pairs[i] < id { i += 2 }
+    let lo: u64 = 0
+    let hi = end / 2
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if pairs[mid * 2] < id { lo = mid + 1 } else { hi = mid }
+    }
+    let i = lo * 2
     let used = end
     if i == end || pairs[i] != id {
         let j = end
@@ -47,6 +52,14 @@ test "star insertion and explicit unstar preserve signed order" {
     assert prefs[3] == 0
     assert gallery_star_set(mut prefs.items.slice_mut(0,6),-7,1) == 6
     assert prefs[0] == -7 && prefs[1] == 1 && prefs[2] == -5 && prefs[4] == 7
+}
+
+test "star lookup supports middle and last insertions" {
+    let prefs: Vec<i64> = [-9,1, 4,1, 0,0, 0,0]
+    assert gallery_star_set(mut prefs.items.slice_mut(0,6),-1,0) == 6
+    assert prefs[0] == -9 && prefs[2] == -1 && prefs[3] == 0 && prefs[4] == 4
+    assert gallery_star_set(mut prefs.items.slice_mut(0,8),12,1) == 8
+    assert prefs[6] == 12 && prefs[7] == 1
 }
 
 test "stars preserve media type, other filters and untouched system favourites" {

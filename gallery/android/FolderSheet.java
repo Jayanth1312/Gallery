@@ -7,6 +7,9 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.CancellationSignal;
+import android.util.LruCache;
+import java.util.HashMap;
 import android.text.TextUtils;
 import android.util.Size;
 import android.view.*;
@@ -28,6 +31,10 @@ final class FolderSheet extends Dialog {
     private final Consumer<String> pick;
     private final ExecutorService images=Executors.newFixedThreadPool(2);
     private final List<List<Album>> rows=new ArrayList<>();
+    private final HashMap<ImageView,CancellationSignal> pending = new HashMap<>();
+    private final LruCache<Uri,Bitmap> covers = new LruCache<Uri,Bitmap>(4*1024*1024) {
+        @Override protected int sizeOf(Uri key,Bitmap bitmap) { return bitmap.getAllocationByteCount(); }
+    };
     private final int ink,muted,placeholder,accent;
     private final float density;
     private boolean dragging,closing,canDrag;
@@ -101,6 +108,12 @@ final class FolderSheet extends Dialog {
         list.setDivider(null);
         list.setVerticalScrollBarEnabled(false);
         list.setSelector(android.R.color.transparent);
+        list.setRecyclerListener(row -> {
+            if (!(row instanceof LinearLayout)) return;
+            LinearLayout strip=(LinearLayout)row;
+            for (int i=0;i<strip.getChildCount();i++)
+                cancelCover((ImageView)((LinearLayout)strip.getChildAt(i)).getChildAt(0));
+        });
         list.setAdapter(new Folders());
         sheet.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(root);
@@ -108,7 +121,12 @@ final class FolderSheet extends Dialog {
         sheet.setTranslationY(host.getResources().getDisplayMetrics().heightPixels);
         sheet.post(() -> sheet.animate().translationY(0).setDuration(530)
             .setInterpolator(new DecelerateInterpolator(2.2f)).start());
-        setOnDismissListener(d -> images.shutdownNow());
+        setOnDismissListener(d -> {
+            for (CancellationSignal signal:pending.values()) signal.cancel();
+            pending.clear();
+            images.shutdownNow();
+            covers.evictAll();
+        });
     }
 
     private int dp(int value) { return Math.round(value*density); }
@@ -134,16 +152,31 @@ final class FolderSheet extends Dialog {
         image.setClipToOutline(true);
         return image;
     }
+    private void cancelCover(ImageView image) {
+        CancellationSignal old = pending.remove(image);
+        if (old!=null) old.cancel();
+    }
+
     private void thumbnail(ImageView image,Uri uri) {
-        image.setTag(uri);
-        image.setImageDrawable(null);
+        cancelCover(image);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        if (images.isShutdown()) return;
+        Bitmap cached = covers.get(uri);
+        image.setImageBitmap(cached);
+        if (cached!=null || images.isShutdown()) return;
+        CancellationSignal signal = new CancellationSignal();
+        pending.put(image,signal);
         images.execute(() -> {
+            if (signal.isCanceled()) return;
             try {
-                Bitmap bitmap=host.getContentResolver().loadThumbnail(uri,new Size(288,288),null);
-                image.post(() -> { if (uri.equals(image.getTag())) image.setImageBitmap(bitmap); });
-            } catch (Exception unavailable) { /* Keep the placeholder for missing covers. */ }
+                Bitmap bitmap=host.getContentResolver().loadThumbnail(uri,new Size(288,288),signal);
+                host.runOnUiThread(() -> {
+                    if (!pending.remove(image,signal)) return;
+                    covers.put(uri,bitmap);
+                    image.setImageBitmap(bitmap);
+                });
+            } catch (Exception unavailable) {
+                host.runOnUiThread(() -> pending.remove(image,signal));
+            }
         });
     }
     private void append(List<Album> entries) {
@@ -180,13 +213,16 @@ final class FolderSheet extends Dialog {
             for (int j=0;j<3;j++) {
                 LinearLayout cell=(LinearLayout)row.getChildAt(j);
                 cell.setVisibility(j<group.size() ? View.VISIBLE : View.INVISIBLE);
-                if (j>=group.size()) continue;
-                Album entry=group.get(j);
                 ImageView image=(ImageView)cell.getChildAt(0);
+                if (j>=group.size()) {
+                    cancelCover(image);
+                    continue;
+                }
+                Album entry=group.get(j);
                 ((TextView)cell.getChildAt(1)).setText(entry==null ? "New folder" : MediaStoreBridge.folderName(entry.path));
                 ((TextView)cell.getChildAt(2)).setText(entry==null ? "" : Integer.toString(entry.count));
                 if (entry==null) {
-                    image.setTag(null);
+                    cancelCover(image);
                     image.setScaleType(ImageView.ScaleType.CENTER);
                     image.setImageResource(android.R.drawable.ic_input_add);
                 } else thumbnail(image,entry.cover);

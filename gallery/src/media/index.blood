@@ -229,7 +229,15 @@ pub fn gallery_folders(keys: [i64], mut order: [i32], sort: i32) -> u32 {
         if keys[i*4+2] < 0 || keys[i*4+3].to_u64() > keys.len { return 0 }
         order[i] = i.to_i32()
     }
-    if sort == 100 { return n.to_u32() }
+    if sort == 100 || n < 2 { return n.to_u32() }
+    let ordered = true
+    for i in 1..n {
+        if !folder_before(keys, order[i-1], order[i], sort) {
+            ordered = false
+            break
+        }
+    }
+    if ordered { return n.to_u32() }
     let width: u64 = 1
     let src: u64 = 0
     while width < n {
@@ -238,6 +246,11 @@ pub fn gallery_folders(keys: [i64], mut order: [i32], sort: i32) -> u32 {
         while start < n {
             let mid = if start + width < n { start + width } else { n }
             let end = if mid + width < n { mid + width } else { n }
+            if mid == end || folder_before(keys, order[src+mid-1], order[src+mid], sort) {
+                for k in start..end { order[dst+k] = order[src+k] }
+                start = end
+                continue
+            }
             let a = start
             let b = mid
             for k in start..end {
@@ -322,6 +335,15 @@ test "row search skips date headers and folder cache keeps most recent" {
     assert gallery_evict(sizes.view_of()) == 1
     let huge: Vec<i64> = [5,7000000]
     assert gallery_evict(huge.view_of()) == 1
+}
+
+test "folder sort preserves ordered runs across an uneven merge" {
+    let keys: Vec<i64> = [5,0,20,20, 4,0,20,20, 2,0,20,20, 1,0,20,20, 3,0,20,20]
+    let out = Vec.filled<i32>(10,0)
+    assert gallery_folders(keys.view_of(),mut out.items.slice_mut(0,10),104) == 5
+    for i in 0..5 { assert out[i] == i.to_i32() }
+    assert gallery_folders(keys.view_of(),mut out.items.slice_mut(0,10),103) == 5
+    assert out[0] == 0 && out[1] == 1 && out[2] == 4 && out[3] == 2 && out[4] == 3
 }
 
 test "folder sort modes use recent order for equal labels" {

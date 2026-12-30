@@ -21,7 +21,7 @@ final class BatchActions {
     private ArrayList<Uri> uris;
     private long[] ids;
     private String destination;
-    private boolean busy, photos, movies;
+    private boolean busy, movies;
     private int pending;
     private FolderSheet picker;
 
@@ -81,11 +81,19 @@ final class BatchActions {
         if (busy || pending!=0 || index==null) return;
         BitSet snapshot=(BitSet)selected.clone();
         boolean idsOnly="star".equals(action) || "adjust".equals(action);
+        if ("share".equals(action)) {
+            work(() -> {
+                Selection batch=new Selection(index,snapshot,false);
+                return ViewerFiles.shareIntent(batch.uris,batch.photos,batch.movies);
+            }, out -> {
+                if (grid.media()==index && selected.equals(snapshot) && !host.isFinishing()) share(out);
+            });
+            return;
+        }
         work(() -> new Selection(index,snapshot,idsOnly), batch -> {
             if (grid.media()!=index || !selected.equals(snapshot) || host.isFinishing()) return;
             ids=batch.ids;
             uris=batch.uris;
-            photos=batch.photos;
             movies=batch.movies;
             dispatch(action,index,allLiked);
         });
@@ -93,7 +101,6 @@ final class BatchActions {
 
     private void dispatch(String action,MediaIndex index,boolean allLiked) {
         switch(action) {
-            case "share": share(); break;
             case "star":
                 SharedPreferences prefs=host.getSharedPreferences("gallery-stars",0);
                 work(() -> {
@@ -131,8 +138,7 @@ final class BatchActions {
         }
     }
 
-    private void share() {
-        Intent out=ViewerFiles.shareIntent(uris,photos,movies);
+    private void share(Intent out) {
         try { host.startActivity(Intent.createChooser(out,"Share")); }
         catch (RuntimeException error) { message("Unable to share this selection"); }
     }
@@ -152,7 +158,7 @@ final class BatchActions {
                         work(() -> {
                             SharedPreferences.Editor edit=host.getSharedPreferences("capture_dates",0).edit();
                             for (long id:ids) edit.putLong(Long.toString(id),time);
-                            edit.apply();
+                            CaptureDates.apply(edit);
                             return true;
                         }, saved -> {
                             grid.finishSelection();

@@ -193,6 +193,32 @@ final class BitmapBridge {
         }
     }
 
+    // Scratch objects belong to one decoder thread. Never reuse displayed pixels.
+    static final class Decoder {
+        final BitmapFactory.Options options = new BitmapFactory.Options();
+        final Rect crop = new Rect(), bounds = new Rect();
+        final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
+
+        Decoder() { options.inPreferredConfig = Bitmap.Config.RGB_565; }
+
+        Bitmap square(Bitmap source,int side) {
+            int w=source.getWidth(), h=source.getHeight();
+            if (w==side && h==side && source.getConfig()==Bitmap.Config.RGB_565) return source;
+            try {
+                int edge = Math.min(w,h);
+                crop.set((w-edge)/2,(h-edge)/2,(w-edge)/2+edge,(h-edge)/2+edge);
+                bounds.set(0,0,side,side);
+                Bitmap target = Bitmap.createBitmap(side,side,Bitmap.Config.RGB_565);
+                new Canvas(target).drawBitmap(source,crop,bounds,filter);
+                return target;
+            } finally {
+                source.recycle();
+            }
+        }
+    }
+
+    private static final ThreadLocal<Decoder> decoders = ThreadLocal.withInitial(Decoder::new);
+
     private Bitmap read(Job job) {
         Item item=job.item;
         CancellationSignal cancel=job.cancel;
@@ -200,20 +226,18 @@ final class BitmapBridge {
         int side = item.cover ? coverSide : tileSide;
         File file = new File(directory,item.key.replace('/','_').replace(':','_')+"_"+side+".jpg");
         try {
+            Decoder decoder = decoders.get();
             if (file.isFile()) {
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                options.inPreferredConfig = Bitmap.Config.RGB_565;
-                Bitmap cached = BitmapFactory.decodeFile(file.getPath(), options);
+                Bitmap cached = BitmapFactory.decodeFile(file.getPath(), decoder.options);
                 if (cached != null) return cached;
             }
             if (cancel.isCanceled()) return null;
             Bitmap source = resolver.loadThumbnail(item.uri,new Size(side,side),cancel);
-            if (cancel.isCanceled()) return null;
-            int w = source.getWidth(), h = source.getHeight();
-            int edge = Math.min(w,h);
-            Bitmap square = Bitmap.createBitmap(side,side,Bitmap.Config.RGB_565);
-            new Canvas(square).drawBitmap(source,new Rect((w-edge)/2,(h-edge)/2,(w-edge)/2+edge,(h-edge)/2+edge),
-                new Rect(0,0,side,side),new Paint(Paint.FILTER_BITMAP_FLAG));
+            if (cancel.isCanceled()) {
+                source.recycle();
+                return null;
+            }
+            Bitmap square = decoder.square(source,side);
             // On slow devices keep speculative results in memory without JPEG writes.
             if (!closed && !cancel.isCanceled() && (!constrained || job.rank<=0))
                 writer.execute(new Save(file,square,job.version));
@@ -252,17 +276,21 @@ final class BitmapBridge {
         File[] entries = directory.listFiles();
         if (entries == null) return;
         diskBytes = 0;
-        for (File f:entries) diskBytes += f.length();
+        long[] sizes = new long[entries.length];
+        for (int i=0;i<entries.length;i++) {
+            sizes[i] = entries[i].length();
+            diskBytes += sizes[i];
+        }
         if (diskBytes <= diskLimit) return;
-        // Read each timestamp once, outside the sort comparator.
-        TreeMap<Long,List<File>> ages = new TreeMap<>();
-        for (File f:entries) ages.computeIfAbsent(f.lastModified(), k -> new ArrayList<>(1)).add(f);
+        TreeMap<Long,List<Integer>> ages = new TreeMap<>();
+        for (int i=0;i<entries.length;i++) {
+            if (entries[i].getName().startsWith("pending-")) continue;
+            ages.computeIfAbsent(entries[i].lastModified(), k -> new ArrayList<>(1)).add(i);
+        }
         long target = diskLimit * MediaPlan.retention(-1) / 8;
-        for (List<File> files:ages.values()) for (File f:files) {
+        for (List<Integer> files:ages.values()) for (int i:files) {
             if (closed || diskBytes <= target) return;
-            if (f.getName().startsWith("pending-")) continue;
-            long size = f.length();
-            if (f.delete()) diskBytes -= size;
+            if (entries[i].delete()) diskBytes -= sizes[i];
         }
     }
 
