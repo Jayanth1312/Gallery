@@ -30,12 +30,6 @@ Android 10+ · ARM64
 
 ---
 
-## Gallery editing
-
-The viewer's Edit action opens photo tools or the video trimmer. Save copy creates JPEG files in Pictures/Gallery or MP4 files in Movies/Gallery. The source stays intact. Recent and Videos are pinned in the first folder row and reflect the library access granted to Gallery.
-
-The first Gallery build downloads checksum-pinned Media3 Transformer dependencies to `.tools/media3` using curl and tar. The build uses the upstream Android Media3 lock plus `gallery/media3.sha256`. Playback continues to use Android MediaPlayer.
-
 ## Overview
 
 **Gallery** is a native Android photo and video browser whose core state, UI composition, media indexing, and gesture logic are written in [Blood](https://github.com/anomalyco/blood), paired with a lightweight C/JNI bridge and thin Android platform adapters.
@@ -269,3 +263,5 @@ Keep signing keys and passwords strictly local (`.keystore` and `.jks` files are
 
 - [x] Image and video editor.
       Wallpaper and contact avatar application support.
+      Improvement on Image loading and caching of media
+      Migration of adaptors to blood
