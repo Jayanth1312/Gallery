@@ -65,7 +65,7 @@ Update-GalleryHost ./java/Renderer.java '((Film)v).load(str(n,"player"));' '((Fi
                 num(n,"resetSeq",0),
                 num(n,"topSeq",0)
             );
-            grid.command(num(n,"commandSeq",0),str(n,"command"));'
+            grid.command(num(n,"commandSeq",0),str(n,"command"),Boolean.TRUE.equals(props.get("idsOnly")));'
 Update-GalleryHost ./java/Renderer.java '                paint.setStyle(Paint.Style.FILL);' '                if (child.props.containsKey("fillRule") && num(child,"fillRule",1) == 0) path.setFillType(Path.FillType.EVEN_ODD);
                 paint.setStyle(Paint.Style.FILL);'
 Update-GalleryHost ./java/Renderer.java 'float x=0,y=0,cx=0,cy=0;' 'float x=0,y=0,cx=0,cy=0,sx=0,sy=0;'

@@ -443,7 +443,13 @@ test "selection replaces navigation and routes actions and back" {
     assert t.has("root/gallery/photos/batch/pdf")
     t.back()
     assert !t.has("root/gallery/photos/batch")
+    t.tap("root/gallery/photos/actions/star")
+    assert t.prop("root/gallery/photos/timeline","idsOnly") == "true"
+    t.tap("root/gallery/photos/actions/more")
+    t.tap("root/gallery/photos/batch/adjust")
+    assert t.prop("root/gallery/photos/timeline","idsOnly") == "true"
     t.tap("root/gallery/photos/actions/share")
+    assert t.prop("root/gallery/photos/timeline","idsOnly") == "false"
     assert t.prop("root/gallery/photos/timeline","command") == "share"
     t.back()
     assert t.prop("root/gallery/photos/timeline","command") == "cancel"
@@ -478,6 +484,8 @@ test "Bin selection offers only restore and permanent deletion" {
     assert t.prop("root/gallery/photos/timeline","command") == "all"
     t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"selection\",\"count\":17}")
     assert t.text("root/gallery/photos/selection/all/label") == "Clear all"
+    t.tap("root/gallery/photos/selection/all")
+    assert t.prop("root/gallery/photos/timeline","command") == "clear_all"
     assert !t.has("root/gallery/photos/actions/share")
     t.tap("root/gallery/photos/actions/delete")
     assert t.has("root/gallery/photos/panel/buttons/confirm")

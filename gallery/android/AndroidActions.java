@@ -875,8 +875,7 @@ final class ViewerFiles {
 
     static String checkedName(String value) {
         String clean = value.trim();
-        if (clean.isEmpty() || clean.startsWith(".") || clean.contains("/") || clean.contains("\\")
-                || clean.indexOf(0)>=0) throw new IllegalArgumentException("Choose a valid name");
+        if (!MediaPlan.validName(clean)) throw new IllegalArgumentException("Choose a valid name");
         return clean;
     }
 

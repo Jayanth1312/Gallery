@@ -202,3 +202,65 @@ extern uint32_t gallery_viewer_open(uint8_t *, size_t);
 JNIEXPORT jlong JNICALL Java_dev_bloodnative_tour_Engine_openViewer(JNIEnv *env, jobject self, jobject out) {
     return gallery_viewer_open((*env)->GetDirectBufferAddress(env,out), (*env)->GetDirectBufferCapacity(env,out));
 }
+
+extern int32_t gallery_horizontal(int32_t, float, float);
+extern int32_t gallery_destination(int32_t, float, float, float, int32_t);
+extern uint32_t gallery_membership(const int64_t *, size_t, const int64_t *, size_t, int32_t *, size_t);
+
+JNIEXPORT jboolean JNICALL MEDIA(horizontal)(JNIEnv *env, jclass cls, jint page, jfloat dx, jfloat dy) {
+    return gallery_horizontal(page, dx, dy) != 0;
+}
+
+JNIEXPORT jint JNICALL MEDIA(destination)(JNIEnv *env, jclass cls, jint page, jfloat position,
+        jfloat velocity, jfloat density, jboolean interrupted) {
+    return gallery_destination(page, position, velocity, density, interrupted);
+}
+
+JNIEXPORT jboolean JNICALL MEDIA(membership)(JNIEnv *env, jclass cls, jlongArray library,
+        jlongArray cards, jint records, jintArray output) {
+    jsize capacity = (*env)->GetArrayLength(env, output);
+    if (records < 0 || records >= capacity || records > (*env)->GetArrayLength(env, library)/6 ||
+        records > (*env)->GetArrayLength(env, cards)/6) return JNI_FALSE;
+    size_t length = (size_t)records * 6;
+    jlong *a = (*env)->GetLongArrayElements(env, library, NULL);
+    if (!a) return JNI_FALSE;
+    jlong *b = (*env)->GetLongArrayElements(env, cards, NULL);
+    jint *out = b ? (*env)->GetIntArrayElements(env, output, NULL) : NULL;
+    jboolean ok = out && gallery_membership(a, length, b, length, out, capacity);
+    if (out) (*env)->ReleaseIntArrayElements(env, output, out, ok ? 0 : JNI_ABORT);
+    if (b) (*env)->ReleaseLongArrayElements(env, cards, b, JNI_ABORT);
+    (*env)->ReleaseLongArrayElements(env, library, a, JNI_ABORT);
+    return ok;
+}
+
+extern uint32_t gallery_valid_name(const uint16_t *, size_t);
+extern uint32_t gallery_valid_year(int32_t);
+
+JNIEXPORT jboolean JNICALL MEDIA(validName)(JNIEnv *env, jclass cls, jstring name) {
+    jsize length = (*env)->GetStringLength(env, name);
+    const jchar *units = (*env)->GetStringChars(env, name, NULL);
+    if (!units) return JNI_FALSE;
+    jboolean ok = gallery_valid_name(units, length) != 0;
+    (*env)->ReleaseStringChars(env, name, units);
+    return ok;
+}
+
+JNIEXPORT jboolean JNICALL MEDIA(validYear)(JNIEnv *env, jclass cls, jint year) {
+    return gallery_valid_year(year) != 0;
+}
+
+extern int32_t gallery_preview_side(int32_t, int32_t);
+extern uint32_t gallery_crop_size(int32_t *, size_t);
+
+JNIEXPORT jint JNICALL MEDIA(previewSide)(JNIEnv *env, jclass cls, jint width, jint columns) {
+    return gallery_preview_side(width, columns);
+}
+
+JNIEXPORT jboolean JNICALL MEDIA(cropSize)(JNIEnv *env, jclass cls, jintArray size) {
+    jint data[3];
+    if ((*env)->GetArrayLength(env, size) != 3) return JNI_FALSE;
+    (*env)->GetIntArrayRegion(env, size, 0, 3, data);
+    if (!gallery_crop_size(data, 3)) return JNI_FALSE;
+    (*env)->SetIntArrayRegion(env, size, 0, 2, data);
+    return JNI_TRUE;
+}

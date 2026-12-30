@@ -11,6 +11,36 @@ priv fn motion_abs(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
 priv fn motion_min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 priv fn motion_max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
 
+// Root tabs. Called once after touch slop and once at release, never per frame.
+@export("gallery_horizontal")
+pub fn gallery_horizontal(page: i32, dx: f32, dy: f32) -> i32 {
+    if motion_abs(dx) <= motion_abs(dy)*1.25 { return 0 }
+    if (page == 0 && dx < 0.0) || (page == 1 && dx > 0.0) { return 1 }
+    0
+}
+
+@export("gallery_destination")
+pub fn gallery_destination(page: i32, position: f32, velocity: f32, density: f32, interrupted: i32) -> i32 {
+    if motion_abs(velocity) > 480.0*density {
+        return if velocity < 0.0 { 1 } else { 0 }
+    }
+    if interrupted != 0 { return if position < 0.5 { 0 } else { 1 } }
+    let origin: f32 = if page == 0 { 0.0 } else { 1.0 }
+    if motion_abs(position-origin) < 0.125 { page } else { 1-page }
+}
+
+test "root pager thresholds and interrupted settles" {
+    assert gallery_horizontal(0,-5.0,4.0) == 0
+    assert gallery_horizontal(1,5.1,-4.0) == 1
+    assert gallery_horizontal(0,6.0,4.0) == 0
+    assert gallery_destination(0,0.125,960.0,2.0,0) == 1
+    assert gallery_destination(1,0.88,961.0,2.0,0) == 0
+    assert gallery_destination(1,0.88,0.0,2.0,0) == 1
+    assert gallery_destination(0,0.49,0.0,1.0,1) == 0
+    assert gallery_destination(0,0.5,0.0,1.0,1) == 1
+    assert gallery_destination(1,0.1,-481.0,1.0,1) == 1
+}
+
 // Hermite interpolation with a bounded release tangent and zero final speed.
 priv fn settle_fraction(p: f32, tangent: f32) -> f32 {
     let slope = motion_min(3.0,motion_max(0.0,tangent))

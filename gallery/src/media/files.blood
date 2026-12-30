@@ -32,3 +32,68 @@ test "viewer preserves aspect ratio without enlarging small images" {
     assert gallery_fit(mut tall.items.slice_mut(0,4)) == 1
     assert tall[0] == 1 && tall[1] == 1920
 }
+
+// Android passes the trimmed UTF-16 name. Keep non-ASCII characters intact.
+@export("gallery_valid_name")
+pub fn gallery_valid_name(name: [u16]) -> u32 {
+    if name.len == 0 || name[0] == 46 { return 0 }
+    for i in 0..name.len {
+        let unit = name[i]
+        if unit == 0 || unit == 47 || unit == 92 { return 0 }
+    }
+    1
+}
+
+@export("gallery_valid_year")
+pub fn gallery_valid_year(year: i32) -> u32 {
+    if year >= 1970 && year <= 2037 { 1 } else { 0 }
+}
+
+test "batch adjustment year boundaries" {
+    assert gallery_valid_year(1969) == 0
+    assert gallery_valid_year(1970) == 1
+    assert gallery_valid_year(2037) == 1
+    assert gallery_valid_year(2038) == 0
+}
+
+test "file names reject hidden names, separators and embedded NUL" {
+    let good: Vec<u16> = [233,46,97]
+    let hidden: Vec<u16> = [46,97]
+    let slash: Vec<u16> = [97,47]
+    let backslash: Vec<u16> = [97,92]
+    let zero: Vec<u16> = [97,0]
+    assert gallery_valid_name(good.view_of()) == 1
+    assert gallery_valid_name(hidden.view_of()) == 0
+    assert gallery_valid_name(slash.view_of()) == 0
+    assert gallery_valid_name(backslash.view_of()) == 0
+    assert gallery_valid_name(zero.view_of()) == 0
+}
+
+// Fill the short edge before square cropping. Bound panoramas to three
+// tile widths so elongated screenshots cannot force a full-size decode.
+@export("gallery_crop_size")
+pub fn gallery_crop_size(mut size: [i32]) -> u32 {
+    if size.len != 3 { return 0 }
+    let w = size[0].to_i64()
+    let h = size[1].to_i64()
+    let side = size[2].to_i64()
+    if w <= 0 || h <= 0 || side <= 0 || side > 640 { return 0 }
+    let short = if w < h { w } else { h }
+    let long = if w > h { w } else { h }
+    let divisor = if long > 3*short { long } else { 3*short }
+    if divisor <= 3*side { return 1 }
+    for i in 0..2 {
+        size[i] = ((size[i].to_i64()*3*side + divisor/2)/divisor).to_i32()
+        if size[i] < 1 { size[i] = 1 }
+    }
+    1
+}
+
+test "crop decode preserves portrait detail and bounds panoramas" {
+    let portrait: Vec<i32> = [1080,2400,405]
+    assert gallery_crop_size(mut portrait.items.slice_mut(0,3)) == 1
+    assert portrait[0] == 405 && portrait[1] == 900
+    let wide: Vec<i32> = [20000,1,400]
+    assert gallery_crop_size(mut wide.items.slice_mut(0,3)) == 1
+    assert wide[0] == 1200 && wide[1] == 1
+}

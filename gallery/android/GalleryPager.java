@@ -123,12 +123,11 @@ final class GalleryPager extends FrameLayout {
     }
 
     static boolean horizontal(int from,float dx,float dy) {
-        return Math.abs(dx)>Math.abs(dy)*1.25f && (from==0 ? dx<0 : dx>0);
+        return MediaPlan.horizontal(from,dx,dy);
     }
 
     static int destination(int from,float offset,float speed,float density) {
-        if (Math.abs(speed)>480*density) return speed<0 ? 1 : 0;
-        return Math.abs(offset-from)<0.125f ? from : 1-from;
+        return MediaPlan.destination(from,offset,speed,density,false);
     }
 
     private void beginDrag(MotionEvent e) {
@@ -192,7 +191,7 @@ final class GalleryPager extends FrameLayout {
                 drag(e.getX());
                 if (!interrupted) next=destination(selected,requested,vx,density);
                 else if (Math.abs(e.getX()-downX)>slop)
-                    next=Math.abs(vx)>480*density ? (vx<0 ? 1 : 0) : Math.round(requested);
+                    next=MediaPlan.destination(selected,requested,vx,density,true);
             }
             clearTouch();
             releaseSpeed=-vx/Math.max(1,getWidth());

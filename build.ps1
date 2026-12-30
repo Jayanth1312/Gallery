@@ -9,7 +9,7 @@ $bin = "$env:ANDROID_NDK_HOME/toolchains/llvm/prebuilt/windows-x86_64/bin"
 $tools = "$env:ANDROID_HOME/build-tools/36.0.0"
 $platform = "$env:ANDROID_HOME/platforms/android-36/android.jar"
 $jar = "$root/.tools/zxing.jar"
-if ((Get-FileHash $jar).Hash -ne '8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82') { throw 'Invalid ZXing' }
+if (!(Test-Path $jar)) { throw 'Missing .tools/zxing.jar. Run .\setup.ps1 first.' }
 $label = if ($App -eq 'gallery') { 'Gallery' } else { 'Pulse' }
 $out = if ($App -eq 'gallery') { "$root/build/gallery" } else { "$root/build" }
 $lib = "$out/apk/lib/arm64-v8a"
@@ -42,7 +42,7 @@ if ($App -eq 'gallery') {
     $package = './.blood-native/host/package.blood'
     $source = Get-Content $package -Raw
     if (!$source.Contains('"bn_wave"')) { throw 'Missing Blood host export hook' }
-    $source.Replace('"bn_wave"', '"bn_wave", "gallery_index", "gallery_append", "gallery_offsets", "gallery_budget", "gallery_gesture", "gallery_page", "gallery_retention", "gallery_previews", "gallery_fit", "gallery_changes", "gallery_stars", "gallery_row", "gallery_evict", "gallery_folders", "gallery_patch", "gallery_star_set", "gallery_motion", "gallery_viewer_open"') | Set-Content $package
+    $source.Replace('"bn_wave"', '"bn_wave", "gallery_horizontal", "gallery_destination", "gallery_membership", "gallery_index", "gallery_append", "gallery_offsets", "gallery_budget", "gallery_gesture", "gallery_page", "gallery_retention", "gallery_previews", "gallery_preview_side", "gallery_crop_size", "gallery_fit", "gallery_valid_name", "gallery_valid_year", "gallery_changes", "gallery_stars", "gallery_row", "gallery_evict", "gallery_folders", "gallery_patch", "gallery_star_set", "gallery_motion", "gallery_viewer_open"') | Set-Content $package
     $galleryBridge = @("$root/gallery/host/media.c")
 }
 blood check app

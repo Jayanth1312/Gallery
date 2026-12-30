@@ -77,10 +77,9 @@ final class BatchActions {
         }
     }
 
-    void run(String action,MediaIndex index,BitSet selected,boolean allLiked) {
+    void run(String action,MediaIndex index,BitSet selected,boolean allLiked,boolean idsOnly) {
         if (busy || pending!=0 || index==null) return;
         BitSet snapshot=(BitSet)selected.clone();
-        boolean idsOnly="star".equals(action) || "adjust".equals(action);
         if ("share".equals(action)) {
             work(() -> {
                 Selection batch=new Selection(index,snapshot,false);
@@ -150,7 +149,7 @@ final class BatchActions {
             new TimePickerDialog(host,(view,h,min) -> {
                 date.set(y,m,d,h,min,0);
                 date.set(Calendar.MILLISECOND,0);
-                if (y<1970 || y>2037) { message("Choose a year from 1970 to 2037"); return; }
+                if (!MediaPlan.validYear(y)) { message("Choose a year from 1970 to 2037"); return; }
                 new AlertDialog.Builder(host).setTitle("Adjust date & time")
                     .setMessage("Use this date and time for "+ids.length+" selected items in Gallery only?")
                     .setNegativeButton("Cancel",null).setPositiveButton("Apply",(dialog,which) -> {

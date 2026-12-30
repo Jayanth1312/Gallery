@@ -347,7 +347,7 @@ final class MediaStoreBridge extends ListView {
         timelineScroll.reset();
     }
 
-    void command(int seq,String action) {
+    void command(int seq,String action,boolean idsOnly) {
         if (commandSeq<0) commandSeq=seq;
         if (seq==commandSeq) return;
         commandSeq=seq;
@@ -358,11 +358,11 @@ final class MediaStoreBridge extends ListView {
             if (!canSelect()) return;
             if (media()!=null) selection.begin(media());
             else Toast.makeText(activity,"No items to select",Toast.LENGTH_SHORT).show();
-        } else if ("all".equals(action) && page==2 && selection.active()) {
-            selection.toggleAll();
+        } else if (("all".equals(action) || "clear_all".equals(action)) && page==2 && selection.active()) {
+            selection.setAll("all".equals(action));
         } else if (selection.active() && !selection.range.bits.isEmpty()) {
             if (batch==null) batch=new BatchActions(activity,this);
-            batch.run(action,media(),selection.range.bits,selection.allLiked());
+            batch.run(action,media(),selection.range.bits,selection.allLiked(),idsOnly);
         }
     }
 
@@ -373,7 +373,7 @@ final class MediaStoreBridge extends ListView {
     void finishSelection() { selection.reset(); }
 
     // Activity lifetime only. Keep the Photos setting while browsing other tabs.
-    private static final int[] LEVELS = {3, 4, COLUMNS, 7, 10, 14, 20, 30};
+    static final int[] LEVELS = {3, 4, COLUMNS, 7, 10, 14, 20, 30};
     private int photoLevel = 2;
 
     // Four columns bridges the close and default layouts during animation.
@@ -706,7 +706,7 @@ final class MediaStoreBridge extends ListView {
             public void onScrollStateChanged(AbsListView list, int state) {
                 timelineScroll.scrolling(state != SCROLL_STATE_IDLE);
                 previews.fling(state==SCROLL_STATE_FLING);
-                if (state==SCROLL_STATE_IDLE && previews.constrained && previousFirst>=0 &&
+                if (state==SCROLL_STATE_IDLE && previousFirst>=0 &&
                         previousCount>0 && previousFirst+previousCount<=rows.size())
                     previews.prefetch(rows,previousFirst,previousCount,scrollForward);
                 if (state == SCROLL_STATE_IDLE) savePosition();
@@ -1009,6 +1009,7 @@ final class MediaStoreBridge extends ListView {
     static final class Item {
         final Uri uri;
         final boolean video, cover;
+        final int columns;
         final String key, duration;
         final int index;
         private float measuredSize, measuredWidth;
@@ -1021,12 +1022,13 @@ final class MediaStoreBridge extends ListView {
             return measuredWidth;
         }
 
-        Item(Uri uri, boolean video, long modified, long millis, boolean cover, int index) {
+        Item(Uri uri, boolean video, long modified, long millis, boolean cover, int index, int columns) {
+            this.columns = columns;
             this.uri = uri;
             this.video = video;
             this.cover = cover;
             this.index = index;
-            key = uri + "/" + modified + (cover ? "/cover" : "");
+            key = uri + "/" + modified + (cover ? "/cover" : "/grid"+columns);
             duration = video && !cover ? formatDuration(millis) : "";
         }
     }
@@ -1721,8 +1723,8 @@ final class MediaStoreBridge extends ListView {
             if (item.video && !item.cover) labelWidth=paint.measureText(label);
             if (sameImage) { invalidate(); return; }
             Bitmap held = bindingZoom==null ? null : bindingZoom.visible.get(item.index);
-            if (held!=null) display(held);
-            else previews.bind(this, item);
+            previews.bind(this,item);
+            if (bitmap==null && held!=null) display(held);
         }
 
         void display(Bitmap image) {
@@ -2213,7 +2215,7 @@ final class MediaIndex extends AbstractList<Row> {
                     int dir = (int)scan.data[p+4];
                     row.folders.add(new Folder(names[dir], (int)totals[dir*3+1], totals[dir*3+2]));
                 }
-                row.items.add(new Item(uri(i), id(i)<0, scan.data[p+2], scan.data[p+3], scan.cards, i));
+                row.items.add(new Item(uri(i), id(i)<0, scan.data[p+2], scan.data[p+3], scan.cards, i, columns));
             }
         }
         window.put(index, row);
@@ -2352,6 +2354,13 @@ final class MediaPlan {
     static native boolean motion(float[] frame, int op);
     static native boolean gesture(float[] transform);
     static native int retention(int level);
+    static native int previewSide(int width,int columns);
+    static native boolean cropSize(int[] size);
+    static native boolean validName(String name);
+    static native boolean validYear(int year);
+    static native boolean horizontal(int page, float dx, float dy);
+    static native int destination(int page, float position, float velocity, float density, boolean interrupted);
+    static native boolean membership(long[] library, long[] cards, int records, int[] output);
     static native int page(int index, int count, int delta, int threshold);
     static native int previews(int[] order, int first, int count, int total, boolean forward);
     static native boolean fit(int[] size);

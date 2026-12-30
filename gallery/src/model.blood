@@ -290,5 +290,6 @@ pub fn State.grid_props(s: State, header_height: f32, footer_height: f32, dark: 
     let filters = s.filters
     let command = std.json.encode(s.grid_command)
     let seq = s.command_seq
-    "{\"blockPaging\":$block_paging,\"command\":$command,\"commandSeq\":$seq,\"page\":$page,\"folderSort\":$folder_sort,\"folder\":$folder,\"filters\":$filters,\"oldest\":$oldest,\"includePhotos\":$include_photos,\"includeVideos\":$include_videos,\"onlyFavourites\":$only_favourites,\"onlyCaptures\":$only_captures,\"hideCustomised\":$hide_customised,\"headerHeight\":$header_height,\"footerHeight\":$footer_height,\"dark\":$dark,\"resetSeq\":$reset,\"topSeq\":$top_seq}"
+    let ids_only = s.grid_command == "star" || s.grid_command == "adjust"
+    "{\"blockPaging\":$block_paging,\"command\":$command,\"idsOnly\":$ids_only,\"commandSeq\":$seq,\"page\":$page,\"folderSort\":$folder_sort,\"folder\":$folder,\"filters\":$filters,\"oldest\":$oldest,\"includePhotos\":$include_photos,\"includeVideos\":$include_videos,\"onlyFavourites\":$only_favourites,\"onlyCaptures\":$only_captures,\"hideCustomised\":$hide_customised,\"headerHeight\":$header_height,\"footerHeight\":$footer_height,\"dark\":$dark,\"resetSeq\":$reset,\"topSeq\":$top_seq}"
 }

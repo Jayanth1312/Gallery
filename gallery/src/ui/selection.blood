@@ -23,7 +23,8 @@ pub fn selection_bars(mut v: native.View<Msg>, s: State, top: f32, bottom: f32, 
                     let action = if j == 0 { "cancel" } else { "all" }
                     let label = if j == 0 { "Cancel" } else if all { "Clear all" } else { "Select all" }
                     v.col(action,native.Style { width: 78.0, height: 48.0, justify: .Center, align: .Center }) { v =>
-                        v.on_press(.GridCommand(action.clone()))
+                        if j != 0 && all { v.on_press(.GridCommand("clear_all")) }
+                        else { v.on_press(.GridCommand(action.clone())) }
                         v.text("label",label,native.Style { color: theme.accent, font_size: 15.0 })
                     }
                 }

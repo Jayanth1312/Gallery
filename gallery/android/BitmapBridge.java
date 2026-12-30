@@ -16,7 +16,9 @@ import java.util.function.Supplier;
 import java.util.function.BooleanSupplier;
 
 final class BitmapBridge {
-    private final int tileSide, coverSide, ahead;
+    static final int JPEG_QUALITY = 80;
+    private final int ahead;
+    private final int[] sides = new int[MediaStoreBridge.LEVELS[MediaStoreBridge.LEVELS.length-1]+1];
     private final long diskLimit;
     private final int cacheBytes;
     private volatile int epoch;
@@ -28,7 +30,7 @@ final class BitmapBridge {
     private final Map<String,Job> jobs = new HashMap<>();
     final boolean constrained;
     private int viewport;
-    private boolean flinging;
+    private volatile boolean flinging;
     private int[] order = new int[0];
     private long diskBytes = -1;
     private volatile boolean closed;
@@ -45,8 +47,10 @@ final class BitmapBridge {
             manager.isLowRamDevice() ? 1 : 0, context.getResources().getDisplayMetrics().widthPixels, 0, 0, 0};
         if (!MediaPlan.budget(p)) throw new IllegalStateException("Invalid cache profile");
         cacheBytes = p[0] << 20;
-        tileSide = p[2];
-        coverSide = p[3];
+        int width=context.getResources().getDisplayMetrics().widthPixels;
+        for (int columns:MediaStoreBridge.LEVELS)
+            sides[columns]=columns==MediaStoreBridge.COLUMNS ? p[2] : MediaPlan.previewSide(width,columns);
+        sides[MediaStoreBridge.FOLDER_COLUMNS]=p[3];
         ahead = p[4];
         constrained = ahead<=4;
         diskLimit = (long)p[5] << 20;
@@ -112,7 +116,7 @@ final class BitmapBridge {
 
     void prefetch(List<Row> rows,int first,int count,boolean forward) {
         if (closed) return;
-        int extra=flinging && constrained ? 0 : ahead;
+        int extra=flinging ? 0 : ahead;
         if (order.length != count + extra) order = new int[count + extra];
         int used = MediaPlan.previews(order, first, count, rows.size(), forward);
         viewport++;
@@ -199,16 +203,18 @@ final class BitmapBridge {
         final Rect crop = new Rect(), bounds = new Rect();
         final Paint filter = new Paint(Paint.FILTER_BITMAP_FLAG);
 
-        Decoder() { options.inPreferredConfig = Bitmap.Config.RGB_565; }
+        void quality(boolean detailed) {
+            options.inPreferredConfig = detailed ? Bitmap.Config.ARGB_8888 : Bitmap.Config.RGB_565;
+        }
 
         Bitmap square(Bitmap source,int side) {
             int w=source.getWidth(), h=source.getHeight();
-            if (w==side && h==side && source.getConfig()==Bitmap.Config.RGB_565) return source;
+            if (w==side && h==side && source.getConfig()==options.inPreferredConfig) return source;
             try {
                 int edge = Math.min(w,h);
                 crop.set((w-edge)/2,(h-edge)/2,(w-edge)/2+edge,(h-edge)/2+edge);
                 bounds.set(0,0,side,side);
-                Bitmap target = Bitmap.createBitmap(side,side,Bitmap.Config.RGB_565);
+                Bitmap target = Bitmap.createBitmap(side,side,options.inPreferredConfig);
                 new Canvas(target).drawBitmap(source,crop,bounds,filter);
                 return target;
             } finally {
@@ -219,27 +225,51 @@ final class BitmapBridge {
 
     private static final ThreadLocal<Decoder> decoders = ThreadLocal.withInitial(Decoder::new);
 
+    // Decode the original at a bounded size for readable text. Videos and
+    // grids with five or more columns use the cancellable provider path, as do unavailable originals.
+    static Bitmap detail(ImageDecoder.Source input,int side,CancellationSignal cancel) throws IOException {
+        return ImageDecoder.decodeBitmap(input,(decoder,info,source) -> {
+            if (cancel.isCanceled()) throw new OperationCanceledException();
+            int[] size={info.getSize().getWidth(),info.getSize().getHeight(),side};
+            if (!MediaPlan.cropSize(size)) throw new IllegalArgumentException("Invalid preview dimensions");
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setTargetSize(size[0],size[1]);
+        });
+    }
+
+    private Bitmap load(Item item,int side,CancellationSignal cancel) throws IOException {
+        if (!item.video && item.columns<MediaStoreBridge.COLUMNS) {
+            try {
+                return detail(ImageDecoder.createSource(resolver,item.uri),side,cancel);
+            } catch (IOException | RuntimeException unavailable) {
+                if (cancel.isCanceled()) throw unavailable;
+            }
+        }
+        return resolver.loadThumbnail(item.uri,new Size(side,side),cancel);
+    }
+
     private Bitmap read(Job job) {
         Item item=job.item;
         CancellationSignal cancel=job.cancel;
         if (cancel.isCanceled()) return null;
-        int side = item.cover ? coverSide : tileSide;
-        File file = new File(directory,item.key.replace('/','_').replace(':','_')+"_"+side+".jpg");
+        int side = sides[item.columns];
+        File file = new File(directory,item.key.replace('/','_').replace(':','_')+"_q80_"+side+".jpg");
         try {
             Decoder decoder = decoders.get();
+            decoder.quality(item.columns<=MediaStoreBridge.COLUMNS);
             if (file.isFile()) {
                 Bitmap cached = BitmapFactory.decodeFile(file.getPath(), decoder.options);
                 if (cached != null) return cached;
             }
             if (cancel.isCanceled()) return null;
-            Bitmap source = resolver.loadThumbnail(item.uri,new Size(side,side),cancel);
+            Bitmap source = load(item,side,cancel);
             if (cancel.isCanceled()) {
                 source.recycle();
                 return null;
             }
             Bitmap square = decoder.square(source,side);
             // On slow devices keep speculative results in memory without JPEG writes.
-            if (!closed && !cancel.isCanceled() && (!constrained || job.rank<=0))
+            if (!closed && !flinging && !cancel.isCanceled() && (!constrained || job.rank<=0))
                 writer.execute(new Save(file,square,job.version));
             return square;
         } catch (Exception unavailable) { return null; }
@@ -264,7 +294,7 @@ final class BitmapBridge {
         if (closed || (!directory.isDirectory() && !directory.mkdirs())) return;
         File temp = new File(directory,temporaryName);
         try (OutputStream stream = new BufferedOutputStream(new FileOutputStream(temp))) {
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG,85,stream)) return;
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG,JPEG_QUALITY,stream)) return;
         } catch (IOException ignored) { return; }
         long previous = file.length();
         if (!temp.renameTo(file)) return;

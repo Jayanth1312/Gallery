@@ -31,13 +31,13 @@ After building, run `blood test app` with a native compiler and `blood test bn_h
 | `package.blood`, `main.blood`, `model.blood` | Package definition, messages and update logic, shared state and constants |
 | `ui/gallery_screen.blood` | Screen and content composition |
 | `ui/header.blood`, `ui/bottom_bar.blood` | Header and tab navigation |
-| `ui/menu.blood`, `ui/selection.blood` | Menus, grid options and selection UI |
+| `ui/menu.blood`, `ui/selection.blood` | Menus, grid options, selection UI and Bin select/clear decisions |
 | `ui/icons.blood`, `ui/shade.blood` | Icon drawing and header shading |
 | `ui/viewer.blood`, `ui/viewer_controls.blood`, `ui/calendar.blood` | Viewer overlay, actions and date picker |
 | `media/index.blood` | Sorting, incremental indexing, row offsets, folder ordering and eviction |
 | `media/membership.blood` | Experimental flat folder membership planner |
 | `media/changes.blood`, `media/favourites.blood` | Media change batching and favourite overrides |
-| `media/files.blood`, `media/previews.blood` | Image fitting, filename and batch year validation, thumbnail budgets, retention and prefetch |
+| `media/files.blood`, `media/previews.blood` | Image fitting and crop sizing, filename and batch year validation, per-zoom thumbnail sizes and budgets, retention and prefetch |
 | `motion/gestures.blood`, `motion/transitions.blood` | Viewer gestures and paging, transition frames and root tab swipe rules |
 
 ## Android adapters under gallery/android/
@@ -49,7 +49,7 @@ After building, run `blood test app` with a native compiler and `blood test bn_h
 | `GridSelection.java`, `TimelineScroll.java` | Selection touch handling and timeline scrubber |
 | `AndroidActions.java`, `BatchActions.java` | Viewer file operations, Android intents and multi-item actions |
 | `FolderSheet.java` | Destination picker and lazy covers |
-| `BitmapBridge.java` | Bitmap loading, caching and folder transitions |
+| `BitmapBridge.java` | Sampled original photo decoding, provider fallback, per-zoom caching and folder transitions |
 | `Playback.java`, `VideoBridge.java` | Player integration and viewer activity |
 
 ## Standalone checks under gallery/tests/

@@ -1,0 +1,38 @@
+namespace bn_host
+
+// Output is F+1 offsets followed by N positions in the original library.
+// Discard the entire buffer on failure and use the provider query.
+@export("gallery_membership")
+pub fn gallery_membership(library: [i64], cards: [i64], mut out: [i32]) -> u32 {
+    let n = library.len / 6
+    if cards.len != library.len || library.len % 6 != 0 || n > 2147483647 || out.len <= n { return 0 }
+    let base = out.len - n
+    for f in 0..base { out[f] = 0 }
+    for i in 0..n {
+        let p = i*6
+        let folder = cards[p+4]
+        if library[p] != cards[p] || folder < 0 || folder.to_u64() >= base-1 { return 0 }
+        out[folder.to_u64()] += 1
+    }
+    for f in 1..base { out[f] += out[f-1] }
+    // Fill backwards so cumulative ends become starts without scratch storage.
+    let i = n
+    while i > 0 {
+        i -= 1
+        let f = cards[i*6+4].to_u64()
+        out[f] -= 1
+        out[base+out[f].to_u64()] = i.to_i32()
+    }
+    1
+}
+
+test "membership preserves order, empty folders and signed identities" {
+    let data: Vec<i64> = [-7,0,0,0,2,0, 7,0,0,0,0,0, 9,0,0,0,2,0]
+    let out = Vec.filled<i32>(7,99)
+    assert gallery_membership(data.view_of(),data.view_of(),mut out.items.slice_mut(0,7)) == 1
+    assert out[0] == 0 && out[1] == 1 && out[2] == 1 && out[3] == 3
+    assert out[4] == 1 && out[5] == 0 && out[6] == 2
+    assert gallery_membership(data.view_of(),data.view_of(),mut out.items.slice_mut(0,6)) == 0
+    let other: Vec<i64> = [7,0,0,0,2,0, 7,0,0,0,0,0, 9,0,0,0,2,0]
+    assert gallery_membership(data.view_of(),other.view_of(),mut out.items.slice_mut(0,7)) == 0
+}

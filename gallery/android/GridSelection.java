@@ -49,8 +49,8 @@ final class GridSelection {
         changed();
     }
 
-    void toggleAll() {
-        range.set(0,index.count,range.count!=index.count);
+    void setAll(boolean selected) {
+        range.set(0,index.count,selected);
         changed();
     }
 

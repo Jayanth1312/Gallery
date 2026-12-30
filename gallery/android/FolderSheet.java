@@ -39,12 +39,13 @@ final class FolderSheet extends Dialog {
     private final float density;
     private boolean dragging,closing,canDrag;
     private float down;
-    private final int slop;
+    private final int slop, coverSide;
 
     FolderSheet(Activity host,boolean copy,Uri first,int count,List<Album> entries,Consumer<String> pick) {
         super(host,android.R.style.Theme_Material_NoActionBar);
         this.host=host;
         this.pick=pick;
+        coverSide=MediaPlan.previewSide(host.getResources().getDisplayMetrics().widthPixels,3);
         density=host.getResources().getDisplayMetrics().density;
         slop=ViewConfiguration.get(host).getScaledTouchSlop();
         boolean dark=(host.getResources().getConfiguration().uiMode & 48)==32;
@@ -168,7 +169,7 @@ final class FolderSheet extends Dialog {
         images.execute(() -> {
             if (signal.isCanceled()) return;
             try {
-                Bitmap bitmap=host.getContentResolver().loadThumbnail(uri,new Size(288,288),signal);
+                Bitmap bitmap=host.getContentResolver().loadThumbnail(uri,new Size(coverSide,coverSide),signal);
                 host.runOnUiThread(() -> {
                     if (!pending.remove(image,signal)) return;
                     covers.put(uri,bitmap);

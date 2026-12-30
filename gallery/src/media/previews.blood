@@ -29,6 +29,17 @@ pub fn gallery_previews(mut order: [i32], first: i32, count: i32, total: i32, fo
     used.to_u32()
 }
 
+// Size once per grid density. Use native tile width at the closest stop, 90% elsewhere.
+@export("gallery_preview_side")
+pub fn gallery_preview_side(width: i32, columns: i32) -> i32 {
+    if width <= 0 || columns <= 0 { return 1 }
+    let cap: i32 = if columns == 2 { 512 } else if columns <= 5 { 410 } else { 205 }
+    let scale: i64 = if columns == 3 { 10 } else { 9 }
+    let divisor = 10*columns.to_i64()
+    let pixels = (width.to_i64()*scale + divisor-1)/divisor
+    if pixels > cap.to_i64() { cap } else { pixels.to_i32() }
+}
+
 // Heap MiB, CPU count, low-RAM flag, screen width -> cache MiB, workers,
 // tile pixels, cover pixels, speculative rows, disk MiB and writer backlog.
 @export("gallery_budget")
@@ -41,8 +52,8 @@ pub fn gallery_budget(mut p: [i32]) -> u32 {
     let cores = p[1]
     p[0] = if share < 2 { 2 } else if share < cap { share } else { cap }
     p[1] = if cores <= 2 { 1 } else if small { 2 } else { 3 }
-    p[2] = if width <= 540 { 112 } else if width <= 800 || small { 160 } else { 192 }
-    p[3] = if width <= 800 || small { 256 } else { 384 }
+    p[2] = gallery_preview_side(width,5)
+    p[3] = gallery_preview_side(width,2)
     p[4] = if small { 4 } else { 12 }
     p[5] = if small { 64 } else { 128 }
     p[6] = if small { 4 } else { 12 }
@@ -74,5 +85,13 @@ test "preview order follows direction and clips at list edges" {
 test "low memory limits" {
     let p: Vec<i32> = [96,2,1,720,0,0,0]
     assert gallery_budget(mut p.items.slice_mut(0,7)) == 1
-    assert p[0] == 12 && p[1] == 1 && p[2] == 160 && p[4] == 4
+    assert p[0] == 12 && p[1] == 1 && p[2] == 130 && p[4] == 4
+}
+
+test "preview resolution follows zoom and stays bounded" {
+    assert gallery_preview_side(1080,3) == 360
+    assert gallery_preview_side(1080,5) == 195
+    assert gallery_preview_side(1080,30) == 33
+    assert gallery_preview_side(2160,2) == 512
+    assert gallery_preview_side(2160,3) == 410
 }
