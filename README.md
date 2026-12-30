@@ -18,7 +18,8 @@
   <a href="#getting-started">Getting Started</a> •
   <a href="#testing">Testing</a> •
   <a href="#release-builds">Release Builds</a> •
-  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="#troubleshooting">Troubleshooting</a> •
+  <a href="#upcoming">Upcoming</a>
 </p>
 
 </div>
@@ -245,3 +246,10 @@ Keep signing keys and passwords strictly local (`.keystore` and `.jks` files are
 | APK ABI mismatch                           | Confirm `arm64-v8a` is supported via `adb shell getprop ro.product.cpu.abilist`.                    |
 | APK signature mismatch                     | Reinstall using an APK signed with the same key, or uninstall the previous copy first.              |
 | Gallery shows no media                     | Check Android photo and video permissions, including items selected under partial access.           |
+
+---
+
+## Upcoming
+
+1. Image and video editor.
+2. Wallpaper and contact avatar application support.
