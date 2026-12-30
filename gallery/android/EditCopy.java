@@ -1,6 +1,5 @@
 package dev.bloodnative.tour;
 
-import android.app.*;
 import android.content.*;
 import android.graphics.*;
 import android.net.Uri;
@@ -13,9 +12,9 @@ import androidx.media3.transformer.*;
 import java.io.*;
 
 // Only publish completed copies. The source URI is never opened for writing.
+// Blood owns the progress/stop dialog UI and sends "stop_save" to cancel.
 final class EditCopy {
     private final EditorStage stage;
-    private final ProgressDialog dialog;
     private final Handler main=new Handler(Looper.getMainLooper());
     private Transformer transformer;
     private File clip;
@@ -24,18 +23,15 @@ final class EditCopy {
 
     EditCopy(EditorStage stage){
         this.stage=stage;
-        dialog=new ProgressDialog(stage.host,android.R.style.Theme_Material_Dialog_Alert);
-        dialog.setMessage(stage.movie?"Trimming video…":"Saving photo…");
-        dialog.setCancelable(false);
-        dialog.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        dialog.setIndeterminate(true);
-        dialog.setProgressNumberFormat(null);
-        dialog.setProgressPercentFormat(null);
-        dialog.setButton(DialogInterface.BUTTON_NEGATIVE,"Stop",(d,which)->cancel());
+    }
+
+    private void emit(String kind,int value){
+        if(stage.closed||stage.event==null)return;
+        stage.event.accept(kind,value);
     }
 
     void begin(){
-        dialog.show();
+        emit("saving",-1);
         if(!stage.movie){
             stage.worker.execute(()->publish(null));
             return;
@@ -67,8 +63,7 @@ final class EditCopy {
         public void run(){
             if(cancelled||transformer==null)return;
             if(transformer.getProgress(progress)==Transformer.PROGRESS_STATE_AVAILABLE){
-                dialog.setIndeterminate(false);
-                dialog.setProgress(progress.progress);
+                emit("saving",progress.progress);
             }
             main.postDelayed(this,200);
         }
@@ -79,7 +74,7 @@ final class EditCopy {
         main.removeCallbacks(check);
         if(transformer!=null){transformer.cancel();transformer=null;}
         if(clip!=null)clip.delete();
-        dialog.dismiss();
+        emit("save_done",0);
         if(stage.copy==this)stage.copy=null;
     }
     private void failure(Throwable error){
@@ -182,7 +177,7 @@ final class EditCopy {
             CaptureDates.recordCopy(stage.host,sourceId,result,time);
             main.post(()->{
                 if(cancelled||stage.closed)return;
-                dialog.dismiss();
+                emit("save_done",0);
                 stage.copy=null;
                 stage.host.showCopy(result);
                 Toast.makeText(stage.host,"Copy saved",Toast.LENGTH_SHORT).show();

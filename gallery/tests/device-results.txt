@@ -1,0 +1,30 @@
+before render frames=183 lost=0 frameUs50=10177 frameUs95=40780 renderUs50=5140 renderUs95=11683 allocatedBytes=49414144 peakRssKiB=210496 endPssKiB=106091
+before thumb zoomReadyUs=2000345 allocatedBytes=524288 peakRssKiB=183304 endPssKiB=74233
+before render frames=182 lost=0 frameUs50=9738 frameUs95=12191 renderUs50=3053 renderUs95=5665 allocatedBytes=49381376 peakRssKiB=207436 endPssKiB=105908
+before thumb zoomReadyUs=821706 allocatedBytes=491520 peakRssKiB=169844 endPssKiB=69643
+before render frames=182 lost=0 frameUs50=5967 frameUs95=12468 renderUs50=2427 renderUs95=5736 allocatedBytes=49397760 peakRssKiB=197536 endPssKiB=101819
+before thumb zoomReadyUs=786702 allocatedBytes=458752 peakRssKiB=170860 endPssKiB=69594
+updated render frames=182 lost=0 frameUs50=11950 frameUs95=33632 renderUs50=5653 renderUs95=11626 allocatedBytes=47661056 peakRssKiB=205732 endPssKiB=103204
+updated thumb zoomReadyUs=453047 allocatedBytes=327680 peakRssKiB=156820 endPssKiB=56879
+updated platform startupUs=222396 seekUs=[226484, 215542, 217179, 290435, 417800] allocatedBytes=99432 peakRssKiB=134188 endPssKiB=30990
+updated media3 startupUs=156800 seekUs=[148259, 137002, 125850, 170711, 157319] allocatedBytes=6767216 peakRssKiB=152136 endPssKiB=51745
+updated render frames=181 lost=0 frameUs50=9619 frameUs95=12025 renderUs50=2370 renderUs95=5873 allocatedBytes=47644672 peakRssKiB=196052 endPssKiB=99700
+updated thumb zoomReadyUs=548390 allocatedBytes=344064 peakRssKiB=158988 endPssKiB=57862
+updated platform startupUs=196470 seekUs=[225489, 227105, 215845, 360553, 406618] allocatedBytes=115816 peakRssKiB=133500 endPssKiB=31553
+updated media3 startupUs=200027 seekUs=[136957, 136907, 126578, 239095, 183114] allocatedBytes=6783600 peakRssKiB=141364 endPssKiB=47248
+updated render frames=181 lost=0 frameUs50=9459 frameUs95=11710 renderUs50=2762 renderUs95=5642 allocatedBytes=47644672 peakRssKiB=195148 endPssKiB=99703
+updated thumb zoomReadyUs=506072 allocatedBytes=344064 peakRssKiB=158344 endPssKiB=57967
+updated platform startupUs=213660 seekUs=[214889, 215575, 226908, 259587, 441291] allocatedBytes=99432 peakRssKiB=123100 endPssKiB=27232
+updated media3 startupUs=203345 seekUs=[136481, 126191, 126597, 242660, 164461] allocatedBytes=6799984 peakRssKiB=141564 endPssKiB=47288
+updated media3 startupUs=280759 seekUs=[137088, 193262, 125432, 288300, 254847] allocatedBytes=6799984 peakRssKiB=152652 endPssKiB=51680
+updated platform startupUs=187588 seekUs=[214533, 204370, 214913, 339476, 416961] allocatedBytes=114688 peakRssKiB=122644 endPssKiB=27198
+updated thumb zoomReadyUs=558851 allocatedBytes=327680 peakRssKiB=159472 endPssKiB=57852
+updated render frames=182 lost=0 frameUs50=6023 frameUs95=14104 renderUs50=2769 renderUs95=5781 allocatedBytes=47661056 peakRssKiB=196484 endPssKiB=99648
+updated media3 startupUs=180590 seekUs=[159733, 148235, 137639, 238492, 226948] allocatedBytes=6767216 peakRssKiB=141624 endPssKiB=47206
+updated platform startupUs=222403 seekUs=[214337, 215354, 214829, 282505, 394894] allocatedBytes=99432 peakRssKiB=122932 endPssKiB=26763
+updated thumb zoomReadyUs=375158 allocatedBytes=327680 peakRssKiB=156576 endPssKiB=57064
+updated render frames=181 lost=0 frameUs50=6131 frameUs95=12483 renderUs50=2784 renderUs95=5750 allocatedBytes=47661056 peakRssKiB=197000 endPssKiB=99276
+before thumb zoomReadyUs=1220031 allocatedBytes=458752 peakRssKiB=180964 endPssKiB=73396
+before render frames=182 lost=0 frameUs50=9453 frameUs95=19304 renderUs50=3274 renderUs95=7268 allocatedBytes=49414144 peakRssKiB=206740 endPssKiB=105037
+before thumb zoomReadyUs=606043 allocatedBytes=507904 peakRssKiB=170020 endPssKiB=69272
+before render frames=182 lost=0 frameUs50=6687 frameUs95=11697 renderUs50=2971 renderUs95=5600 allocatedBytes=49397760 peakRssKiB=197472 endPssKiB=100957

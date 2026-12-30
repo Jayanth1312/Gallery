@@ -33,6 +33,15 @@ import android.content.SharedPreferences;
 // - All chrome UI (shade, header, borders, menus, bottom bar, icons), navigation, filter state,
 //   theme palette, and back stack live in Blood (gallery/src/).
 final class MediaStoreBridge extends ListView {
+    private final Rect tileSource = new Rect();
+
+    private Rect centerSquare(Bitmap image) {
+        int w=image.getWidth(), h=image.getHeight(), side=Math.min(w,h);
+        int x=(w-side)/2, y=(h-side)/2;
+        tileSource.set(x,y,x+side,y+side);
+        return tileSource;
+    }
+
     static final int ACCESS = 8251, VIEWER = 8252;
     static final int COLUMNS = 5, FOLDER_COLUMNS = 2;
     static final int PHOTOS_TIMELINE = 32;
@@ -63,22 +72,8 @@ final class MediaStoreBridge extends ListView {
     }
 
     boolean readyForSlide() {
-        if (!initialized || getChildCount()==0 || isLayoutRequested() || (scanning && !(rows instanceof MediaIndex))) return false;
-        // Give cold cover decodes a chance to land before the first tap reveals them.
-        if (page==1 && rows instanceof MediaIndex && ((MediaIndex)rows).scan.cards) {
-            for (int i=0;i<getChildCount();i++) {
-                View child = getChildAt(i);
-                if (!(child instanceof LinearLayout)) continue;
-                LinearLayout strip = (LinearLayout)child;
-                for (int j=0;j<strip.getChildCount();j++) {
-                    View cell = strip.getChildAt(j);
-                    if (!(cell instanceof Card) || cell.getVisibility()!=VISIBLE) continue;
-                    Tile cover = ((Card)cell).cover;
-                    if (cover.current!=null && cover.bitmap==null && !cover.failed) return false;
-                }
-            }
-        }
-        return true;
+        // Only require structural layout readiness; never freeze tab swipes waiting on cover bitmaps.
+        return initialized && getChildCount()>0 && !isLayoutRequested() && (!scanning || rows instanceof MediaIndex);
     }
 
     // Sequence numbers belong to the shared Blood screen. Never replay a command
@@ -554,7 +549,7 @@ final class MediaStoreBridge extends ListView {
                             if (image==null) image = previews.cached(item);
                             box.set(l,y,l+step-1,y+cell-1);
                             paint.setColor(image!=null ? Color.WHITE : dark ? 0xff212326 : 0xffe1e4e8);
-                            if (image!=null) c.drawBitmap(image,null,box,paint);
+                            if (image!=null) c.drawBitmap(image,centerSquare(image),box,paint);
                             else c.drawRect(box,paint);
                             if (item.video && step>=dp(50)) {
                                 float x = l+dp(4), base = y+cell-dp(5);
@@ -1600,11 +1595,12 @@ final class MediaStoreBridge extends ListView {
             super(activity);
             setOrientation(VERTICAL);
             setPadding(dp(8), 0, dp(8), 0);
+            cover.snapshotClip = new Path();
             cover.setClickable(false);
             cover.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
             cover.setOutlineProvider(new ViewOutlineProvider() {
                 public void getOutline(View v, Outline outline) {
-                    outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(11));
+                    outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), FolderTransition.corner(v.getWidth()));
                 }
             });
             cover.setClipToOutline(true);
@@ -1727,6 +1723,22 @@ final class MediaStoreBridge extends ListView {
         private long displayedDays=-1;
         private boolean failed;
         Item current;
+        Path snapshotClip;
+
+        @Override public void draw(Canvas canvas) {
+            // Software snapshots of the outgoing folder grid ignore clipToOutline.
+            if (snapshotClip == null || canvas.isHardwareAccelerated()) {
+                super.draw(canvas);
+                return;
+            }
+            int save = canvas.save();
+            float r = FolderTransition.corner(getWidth());
+            snapshotClip.rewind();
+            snapshotClip.addRoundRect(0,0,getWidth(),getHeight(),r,r,Path.Direction.CW);
+            canvas.clipPath(snapshotClip);
+            super.draw(canvas);
+            canvas.restoreToCount(save);
+        }
 
         Tile() {
             super(activity);
@@ -1776,7 +1788,7 @@ final class MediaStoreBridge extends ListView {
             bounds.set(0, 0, w, h);
             if (bitmap != null) {
                 paint.setColor(Color.WHITE);
-                canvas.drawBitmap(bitmap, null, bounds, paint);
+                canvas.drawBitmap(bitmap, centerSquare(bitmap), bounds, paint);
             } else {
                 paint.setColor(dark ? 0xff212326 : 0xffe1e4e8);
                 canvas.drawRect(bounds, paint);

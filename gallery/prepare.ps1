@@ -32,6 +32,8 @@ Update-GalleryHost ./java/Renderer.java 'appearance(n,v);' 'appearance(n,v);
             v.setElevation(px(5));
             v.setClipToOutline(true);
         }
+        if (v instanceof ProgressBar && props.containsKey("color"))
+            ((ProgressBar)v).setIndeterminateTintList(android.content.res.ColorStateList.valueOf(num(n,"color",Color.WHITE)));
         if (v instanceof EditorStage) ((EditorStage)v).event=(kind,value)->send(n,"topEditor","kind",kind,"count",value);
         if (v instanceof EditorStage) ((EditorStage)v).sync(num(n,"turns",0),num(n,"look",0),
             Boolean.TRUE.equals(n.props.get("auto")),Boolean.TRUE.equals(n.props.get("crop")));

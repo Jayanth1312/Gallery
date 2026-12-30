@@ -31,28 +31,31 @@ pub fn gallery_previews(mut order: [i32], first: i32, count: i32, total: i32, fo
     used.to_u32()
 }
 
-// Size once per grid density. Use native tile width at the closest stop, 90% elsewhere.
+// Size once per grid density using full native tile width (capped for memory bounds).
 @export("gallery_preview_side")
 pub fn gallery_preview_side(width: i32, columns: i32) -> i32 {
     if width <= 0 || columns <= 0 { return 1 }
     let cap: i32 = if columns == 2 { 512 } else if columns <= 5 { 410 } else { 205 }
-    let scale: i64 = if columns == 3 { 10 } else { 9 }
-    let divisor = 10*columns.to_i64()
-    let pixels = (width.to_i64()*scale + divisor-1)/divisor
+    let divisor = columns.to_i64()
+    let pixels = (width.to_i64() + divisor-1)/divisor
     if pixels > cap.to_i64() { cap } else { pixels.to_i32() }
 }
 
 // Heap MiB, CPU count, low-RAM flag, screen width -> cache MiB, workers,
 // tile pixels, cover pixels, speculative rows, disk MiB and writer backlog.
+// Optional slot 7 maps physical RAM in MiB to disk JPEG quality.
 @export("gallery_budget")
 pub fn gallery_budget(mut p: [i32]) -> u32 {
     if p.len < 7 { return 0 }
-    let small = p[2] != 0 || p[0] <= 192 || p[1] <= 4
-    let cap: i32 = if small { 16 } else { 48 }
-    let share = p[0] / 8
+    let limited_ram = p.len >= 8 && p[7] > 0 && p[7] <= 4096
+    let small = limited_ram || p[2] != 0 || p[0] <= 192 || p[1] <= 4
+    if p.len >= 8 { p[7] = if small { 80 } else { 100 } }
+    // Match Coil's memory cache sizing: 15% of available heap on constrained
+    // devices, 20% otherwise (bounded at 1024 MiB to stay safe in signed 32-bit bytes).
+    let share = if small { p[0] * 3 / 20 } else { p[0] / 5 }
     let width = p[3]
     let cores = p[1]
-    p[0] = if share < 2 { 2 } else if share < cap { share } else { cap }
+    p[0] = if share < 2 { 2 } else if share > 1024 { 1024 } else { share }
     p[1] = if cores <= 2 { 1 } else if small { 2 } else { 3 }
     p[2] = gallery_preview_side(width,5)
     p[3] = gallery_preview_side(width,2)
@@ -96,13 +99,28 @@ test "fling and small profiles ignore spare row capacity" {
 test "low memory limits" {
     let p: Vec<i32> = [96,2,1,720,0,0,0]
     assert gallery_budget(mut p.items.slice_mut(0,7)) == 1
-    assert p[0] == 12 && p[1] == 1 && p[2] == 130 && p[4] == 4
+    assert p[0] == 14 && p[1] == 1 && p[2] == 144 && p[4] == 4
+    let high: Vec<i32> = [512,8,0,1440,0,0,0]
+    assert gallery_budget(mut high.items.slice_mut(0,7)) == 1
+    assert high[0] == 102 && high[1] == 3 && high[4] == 12
+}
+
+test "thumbnail compression respects RAM and CPU without reducing photo dimensions" {
+    let base: Vec<i32> = [512,8,0,1080,0,0,0,4096]
+    let fast: Vec<i32> = [512,8,0,1080,0,0,0,8192]
+    let slow: Vec<i32> = [512,4,0,1080,0,0,0,8192]
+    assert gallery_budget(mut base.items.slice_mut(0,8)) == 1
+    assert gallery_budget(mut fast.items.slice_mut(0,8)) == 1
+    assert gallery_budget(mut slow.items.slice_mut(0,8)) == 1
+    assert base[7] == 80 && slow[7] == 80 && fast[7] == 100
+    assert base[2] == fast[2] && base[3] == fast[3]
+    assert base[1] == 2 && fast[1] == 3
 }
 
 test "preview resolution follows zoom and stays bounded" {
     assert gallery_preview_side(1080,3) == 360
-    assert gallery_preview_side(1080,5) == 195
-    assert gallery_preview_side(1080,30) == 33
+    assert gallery_preview_side(1080,5) == 216
+    assert gallery_preview_side(1080,30) == 36
     assert gallery_preview_side(2160,2) == 512
     assert gallery_preview_side(2160,3) == 410
 }

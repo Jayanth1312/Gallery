@@ -203,6 +203,11 @@ pwsh -NoProfile -File .\build.ps1 -App gallery -Release
 
 Outputs `build/gallery/Gallery-release.apk`.
 
+Gallery release builds run R8 from Android Build Tools 36.0.0 to shrink and
+obfuscate library code. The host keeps its JNI and device-test entry points.
+Archive `build/gallery/mapping.txt` privately with each signed APK for crash
+diagnostics. Debug builds use D8.
+
 | Variable                | Default                            | Purpose                       |
 | ----------------------- | ---------------------------------- | ----------------------------- |
 | `GALLERY_KEYSTORE_PASS` | Reads `build/gallery/release.pass` | Keystore signing password     |

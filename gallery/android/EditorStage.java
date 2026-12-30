@@ -346,6 +346,9 @@ final class EditorStage extends FrameLayout {
         copy=new EditCopy(this);
         copy.begin();
     }
+    void stopSave(){
+        if(copy!=null)copy.cancel();
+    }
     @Override protected void onDetachedFromWindow(){
         closed=true;
         removeCallbacks(tick);

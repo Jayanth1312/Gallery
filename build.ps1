@@ -73,13 +73,23 @@ if ($App -eq 'gallery') { $sources += "$out/generated/dev/bloodnative/tour/R.jav
 $javacArgs = @('--release','11','-encoding','UTF-8')
 if ($Release) { $javacArgs += '-g:none' }
 $classDir = if ($App -eq 'gallery') { './bridge-classes' } else { './classes' }
+if ($Release -and $App -eq 'gallery') {
+    $classDir = './release-classes'
+    if (Test-Path $classDir) { Get-ChildItem $classDir -Recurse -File -Filter '*.class' | Remove-Item }
+}
 New-Item -ItemType Directory -Force $classDir | Out-Null
 $compilePath=(@($platform,$jar)+$mediaJars) -join ';'
 javac @javacArgs -classpath $compilePath -d $classDir $sources
 jar cf ./host.jar -C $classDir .
-$d8Args = @('--min-api','28','--lib',$platform,'--output','./apk')
-if ($Release) { $d8Args += '--release' }
-& "$tools/d8.bat" @d8Args $jar ./host.jar @mediaJars
+# A previous debug build may have emitted more dex files than the release.
+Get-ChildItem ./apk -File -Filter 'classes*.dex' | Remove-Item
+if ($Release -and $App -eq 'gallery') {
+    & java -Xmx3g -cp "$tools/lib/d8.jar" com.android.tools.r8.R8 --release --min-api 29 --lib $platform --output ./apk --pg-conf "$root/gallery/r8.pro" --pg-map-output ./mapping.txt @consumerRules $jar ./host.jar @mediaJars
+} else {
+    $d8Args = @('--min-api','28','--lib',$platform,'--output','./apk')
+    if ($Release) { $d8Args += '--release' }
+    & "$tools/d8.bat" @d8Args $jar ./host.jar @mediaJars
+}
 $dexArgs=foreach($dex in Get-ChildItem ./apk/classes*.dex){'-C';'./apk';$dex.Name}
 jar uf ./unsigned.apk @dexArgs -C ./apk lib
 & "$tools/zipalign.exe" -f 4 ./unsigned.apk ./aligned.apk

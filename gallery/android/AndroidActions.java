@@ -591,6 +591,7 @@ final class AndroidActions extends FrameLayout {
         switch (action) {
             case "back": activity.onBackPressed(); break;
             case "save_copy": if(editor!=null && editor.isAttachedToWindow()) editor.save(); break;
+            case "stop_save": if(editor!=null && editor.isAttachedToWindow()) editor.stopSave(); break;
             case "share": share(false); break;
             case "lens": share(true); break;
             case "star": favourite(); break;
@@ -704,7 +705,8 @@ final class AndroidActions extends FrameLayout {
                 if (changed!=1) throw new java.io.IOException();
                 activity.runOnUiThread(() -> {
                     if (activity.isDestroyed()) return;
-                    if (values==null || values.containsKey(MediaColumns.RELATIVE_PATH)) activity.finish();
+                    if (values==null) activity.removeCurrent();
+                    else if (values.containsKey(MediaColumns.RELATIVE_PATH)) activity.finish();
                     else {
                         if (target.equals(uri)) {
                             metadata = null;
@@ -743,7 +745,7 @@ final class AndroidActions extends FrameLayout {
             pendingDelete=false;
             return;
         }
-        if (request==TRASH || request==RESTORE) { activity.finish(); return; }
+        if (request==TRASH || request==RESTORE) { activity.removeCurrent(); return; }
         if (pendingUri==null || !pendingUri.equals(uri)) return;
         if (request==WRITE && (pending!=null || pendingDelete)) change(pending,true);
         if (request==PDF && data!=null && data.getData()!=null) {

@@ -38,16 +38,100 @@ pub fn editor(mut v: native.View<Msg>, s: State) {
         v.row("bar",native.Style { height: 60.0, background: native.BLACK, padding_x: 16.0, align: .Center }) { v =>
             v.col("cancel",native.Style { height: 48.0, padding_x: 20.0, justify: .Center }) { v =>
                 v.label("Cancel")
-                v.on_press(.ViewerAction("cancel"))
+                if !s.edit_saving { v.on_press(.ViewerAction("cancel")) }
                 v.text("text","Cancel",native.Style { color: native.WHITE, font_size: 16.0 })
             }
             v.space("gap",native.Style { flex: 1.0 })
             v.col("save",native.Style { height: 44.0, radius: 13.0, padding_x: 30.0, justify: .Center, background: native.rgb(0x212121) }) { v =>
                 v.label("Save copy")
-                if enabled { v.on_press(.ViewerAction("save_copy")) }
+                if enabled && !s.edit_saving { v.on_press(.ViewerAction("save_copy")) }
                 v.text("text","Save copy",native.Style { color: if enabled { native.WHITE } else { native.rgb(0x707070) }, font_size: 16.0 })
             }
         }
+        if s.edit_saving {
+            let theme = theme_for(true)
+            let pct = s.edit_progress
+            let label = if s.media.movie { "Trimming video…" } else { "Saving photo…" }
+            v.col("saving_overlay",native.Style {
+                position: .Absolute, left: 0.0, top: 0.0, right: 0.0, bottom: 0.0,
+                background: native.BLACK.fade(0.45),
+                padding_x: 28.0,
+                align: .Center,
+                justify: .Center
+            }) { v =>
+                v.label("Saving")
+                v.col("dialog",native.Style {
+                    width: 320.0,
+                    max_width: v.env.width - v.env.left - v.env.right - 56.0,
+                    radius: 26.0,
+                    background: theme.panel,
+                    overflow: .Hidden
+                }) { v =>
+                    v.col("body",native.Style {
+                        padding_x: 28.0,
+                        padding_top: 30.0,
+                        padding_bottom: 26.0,
+                        gap: 22.0,
+                        align: .Stretch
+                    }) { v =>
+                        v.text("title",label,native.Style {
+                            color: theme.ink,
+                            weight: .Medium,
+                            font_size: 19.0,
+                            text_align: .Center
+                        })
+                        if pct >= 0 {
+                            v.row("progress_row",native.Style {
+                                align: .Center,
+                                gap: 12.0
+                            }) { v =>
+                                v.row("track",native.Style {
+                                    flex: 1.0,
+                                    height: 6.0,
+                                    radius: 3.0,
+                                    background: theme.divider,
+                                    overflow: .Hidden
+                                }) { v =>
+                                    let done = pct.to_f32()
+                                    let left = (100 - pct).to_f32()
+                                    if pct > 0 {
+                                        v.space("fill",native.Style { flex: done, height: 6.0, radius: 3.0, background: theme.accent })
+                                    }
+                                    if pct < 100 {
+                                        v.space("rest",native.Style { flex: left, height: 6.0 })
+                                    }
+                                }
+                                v.text("percent","$pct%",native.Style {
+                                    color: theme.subtitle,
+                                    font_size: 13.0,
+                                    min_width: 36.0,
+                                    text_align: .Right
+                                })
+                            }
+                        } else {
+                            v.col("spin_wrap",native.Style { align: .Center }) { v =>
+                                v.spinner("spinner",theme.accent)
+                            }
+                        }
+                    }
+                    v.space("divider",native.Style { height: 1.0, background: theme.divider })
+                    v.col("stop",native.Style {
+                        height: 54.0,
+                        align: .Center,
+                        justify: .Center,
+                        press_opacity: 0.6
+                    }) { v =>
+                        v.label("Stop")
+                        v.on_press(.ViewerAction("stop_save"))
+                        v.text("label","Stop",native.Style { color: theme.accent, weight: .Medium, font_size: 16.0 })
+                    }
+                }
+            }
+        }
     }
-    v.on_back(.DismissMenu)
+    if s.edit_saving {
+        v.on_back(.ViewerAction("stop_save"))
+    } else {
+        v.on_back(.DismissMenu)
+    }
 }

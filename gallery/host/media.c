@@ -49,11 +49,12 @@ JNIEXPORT jint JNICALL MEDIA(offsets)(JNIEnv *env, jclass cls, jintArray days, j
 }
 
 JNIEXPORT jboolean JNICALL MEDIA(budget)(JNIEnv *env, jclass cls, jintArray profile) {
-    jint p[7];
-    if ((*env)->GetArrayLength(env, profile) != 7) return JNI_FALSE;
-    (*env)->GetIntArrayRegion(env, profile, 0, 7, p);
-    if (!gallery_budget(p, 7)) return JNI_FALSE;
-    (*env)->SetIntArrayRegion(env, profile, 0, 7, p);
+    jint p[8];
+    jsize count = (*env)->GetArrayLength(env, profile);
+    if (count != 7 && count != 8) return JNI_FALSE;
+    (*env)->GetIntArrayRegion(env, profile, 0, count, p);
+    if (!gallery_budget(p, count)) return JNI_FALSE;
+    (*env)->SetIntArrayRegion(env, profile, 0, count, p);
     return JNI_TRUE;
 }
 

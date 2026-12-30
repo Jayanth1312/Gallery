@@ -2,9 +2,11 @@ package dev.bloodnative.tour;
 
 import android.content.*;
 import android.graphics.*;
+import android.net.Uri;
 import android.os.*;
 import android.util.*;
 import java.io.*;
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.*;
 import dev.bloodnative.tour.MediaStoreBridge.*;
@@ -16,7 +18,7 @@ import java.util.function.Supplier;
 import java.util.function.BooleanSupplier;
 
 final class BitmapBridge {
-    static final int JPEG_QUALITY = 80;
+    private final int jpegQuality;
     private final int ahead;
     private final int[] sides = new int[MediaStoreBridge.LEVELS[MediaStoreBridge.LEVELS.length-1]+1];
     private final long diskLimit;
@@ -26,8 +28,11 @@ final class BitmapBridge {
     private final File directory;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ThreadPoolExecutor pool;
+    private final ThreadPoolExecutor diskPool;
     private final ThreadPoolExecutor writer;
     private final Map<String,Job> jobs = new HashMap<>();
+    private final Map<String,WeakReference<Bitmap>> weak = new HashMap<>();
+    private int weakAdds;
     final boolean constrained;
     private int viewport;
     private int zoomGeneration;
@@ -44,9 +49,12 @@ final class BitmapBridge {
         ownsMemory = parent==null;
         Runtime runtime = Runtime.getRuntime();
         android.app.ActivityManager manager = context.getSystemService(android.app.ActivityManager.class);
+        android.app.ActivityManager.MemoryInfo memoryInfo = new android.app.ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(memoryInfo);
         int[] p = {(int)(runtime.maxMemory() >> 20), runtime.availableProcessors(),
-            manager.isLowRamDevice() ? 1 : 0, context.getResources().getDisplayMetrics().widthPixels, 0, 0, 0};
+            manager.isLowRamDevice() ? 1 : 0, context.getResources().getDisplayMetrics().widthPixels, 0, 0, 0, (int)(memoryInfo.totalMem >> 20)};
         if (!MediaPlan.budget(p)) throw new IllegalStateException("Invalid cache profile");
+        jpegQuality = p[7];
         cacheBytes = p[0] << 20;
         int width=context.getResources().getDisplayMetrics().widthPixels;
         for (int columns:MediaStoreBridge.LEVELS)
@@ -57,18 +65,55 @@ final class BitmapBridge {
         diskLimit = (long)p[5] << 20;
         pool = new ThreadPoolExecutor(p[1],p[1],10,TimeUnit.SECONDS,new PriorityBlockingQueue<>());
         pool.allowCoreThreadTimeOut(true);
+        // Separate fast disk-cache reads from heavy original decodes (Coil-style pipeline split)
+        // so cached folder thumbnails never stall behind cold 12-50 MP ImageDecoder jobs.
+        int diskWorkers = constrained ? 1 : 2;
+        diskPool = new ThreadPoolExecutor(diskWorkers,diskWorkers,10,TimeUnit.SECONDS,new PriorityBlockingQueue<>());
+        diskPool.allowCoreThreadTimeOut(true);
         writer = new ThreadPoolExecutor(1,1,10,TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(p[6]),new ThreadPoolExecutor.DiscardPolicy());
         writer.allowCoreThreadTimeOut(true);
         memory = ownsMemory ? new LruCache<String,Bitmap>(cacheBytes) {
             protected int sizeOf(String key,Bitmap b) { return b.getAllocationByteCount(); }
+            protected void entryRemoved(boolean evicted,String key,Bitmap oldValue,Bitmap newValue) {
+                if (!evicted || oldValue==null || oldValue.isRecycled()) return;
+                synchronized (weak) {
+                    weak.put(key,new WeakReference<>(oldValue));
+                    if (++weakAdds>=64) {
+                        weakAdds=0;
+                        weak.values().removeIf(ref -> ref.get()==null);
+                    }
+                }
+            }
         } : parent.memory;
         resolver = context.getContentResolver();
         directory = new File(context.getCacheDir(),"previews");
         // Defer the directory scan until the first cache miss writes a file.
     }
 
-    Bitmap cached(Item item) { return memory.get(item.key); }
+    private Bitmap getMemory(String key) {
+        Bitmap strong = memory.get(key);
+        if (strong != null) return strong;
+        if (!ownsMemory) return null;
+        synchronized (weak) {
+            WeakReference<Bitmap> ref = weak.get(key);
+            if (ref == null) return null;
+            Bitmap soft = ref.get();
+            if (soft == null || soft.isRecycled()) {
+                weak.remove(key);
+                return null;
+            }
+            weak.remove(key);
+            memory.put(key,soft);
+            return soft;
+        }
+    }
+
+    Bitmap cached(Item item) { return getMemory(item.key); }
+
+    private void cancelJob(Job job) {
+        if (job.onDisk ? !diskPool.remove(job) : !pool.remove(job)) job.cancel.cancel();
+    }
 
     // Zoom is speculative. Don't prune the visible list's outstanding reads.
     void warmZoom(List<Row> lines, MediaStoreBridge grid) {
@@ -76,7 +121,7 @@ final class BitmapBridge {
         zoomGeneration++;
         for (Row line:lines) {
             for (Item item:line.items) {
-                if (memory.get(item.key)!=null) continue;
+                if (getMemory(item.key)!=null) continue;
                 Job job = jobs.get(item.key);
                 if (job==null) {
                     job = new Job(item);
@@ -97,12 +142,12 @@ final class BitmapBridge {
             job.zoomGrid = null;
             if (!job.zoomOnly) continue;
             pending.remove();
-            if (!pool.remove(job)) job.cancel.cancel();
+            cancelJob(job);
         }
     }
 
     void bind(Tile tile, Item item) {
-        Bitmap cached = memory.get(item.key);
+        Bitmap cached = getMemory(item.key);
         if (cached == null) tile.pending(); else tile.display(cached);
         if (cached == null && !closed) {
             Job job = jobs.computeIfAbsent(item.key,k -> new Job(item));
@@ -110,7 +155,7 @@ final class BitmapBridge {
             job.targets.add(tile);
             // Let the newest tile jump ahead of the previous viewport's backlog.
             int priority = item.index==0 && !item.cover ? -1 : 0;
-            if (!job.scheduled || job.rank>priority && pool.remove(job)) schedule(job,priority);
+            if (!job.scheduled || job.rank>priority && (job.onDisk ? diskPool.remove(job) : pool.remove(job))) schedule(job,priority);
         }
     }
 
@@ -123,7 +168,13 @@ final class BitmapBridge {
     private void schedule(Job job, int rank) {
         job.rank = rank;
         job.scheduled = true;
-        pool.execute(job);
+        if (!job.diskDone) {
+            job.onDisk = true;
+            diskPool.execute(job);
+        } else {
+            job.onDisk = false;
+            pool.execute(job);
+        }
     }
 
     void fling(boolean active) {
@@ -143,7 +194,7 @@ final class BitmapBridge {
                 Item item=items.get(j);
                 Job job=jobs.get(item.key);
                 if (job==null) {
-                    if (memory.get(item.key)!=null) continue;
+                    if (getMemory(item.key)!=null) continue;
                     job=new Job(item);
                     jobs.put(item.key,job);
                     schedule(job, i < count ? 0 : i-count+1);
@@ -157,7 +208,7 @@ final class BitmapBridge {
             Job job = iterator.next();
             if (job.viewport!=viewport) {
                 iterator.remove();
-                if (!pool.remove(job)) job.cancel.cancel();
+                cancelJob(job);
             }
         }
     }
@@ -167,7 +218,7 @@ final class BitmapBridge {
         int left = Math.min(ahead,6);
         for (int row=cards.first; row<cards.size()-1 && left>0; row++) {
             for (Item item:cards.get(row).items) {
-                if (memory.get(item.key)!=null || jobs.containsKey(item.key)) continue;
+                if (getMemory(item.key)!=null || jobs.containsKey(item.key)) continue;
                 Job job = new Job(item);
                 jobs.put(item.key,job);
                 schedule(job,ahead+1);
@@ -187,12 +238,33 @@ final class BitmapBridge {
         int zoomGeneration;
         boolean zoomOnly;
         boolean scheduled;
+        volatile boolean diskDone;
+        volatile boolean onDisk;
         int retries;
         Job(Item item) { this.item=item; }
         public void run() {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            Bitmap bitmap = read(this);
+            if (cancel.isCanceled() || closed) return;
+            if (!diskDone) {
+                Bitmap hit = readDisk(this);
+                if (cancel.isCanceled() || closed) return;
+                if (hit != null) {
+                    deliver(hit);
+                    return;
+                }
+                diskDone = true;
+                onDisk = false;
+                try {
+                    pool.execute(this);
+                } catch (RejectedExecutionException ignored) {}
+                return;
+            }
+            Bitmap bitmap = readOriginal(this);
             if (cancel.isCanceled()) return;
+            deliver(bitmap);
+        }
+
+        private void deliver(Bitmap bitmap) {
             main.post(() -> {
                 if (closed || jobs.get(item.key) != this) return;
                 // A freshly published file can precede a usable thumbnail.
@@ -202,7 +274,10 @@ final class BitmapBridge {
                     main.postDelayed(() -> {
                         if (closed || jobs.get(item.key) != this) return;
                         if (targets.isEmpty()) jobs.remove(item.key);
-                        else schedule(this, rank);
+                        else {
+                            diskDone = false;
+                            schedule(this, rank);
+                        }
                     }, delay);
                     return;
                 }
@@ -245,7 +320,7 @@ final class BitmapBridge {
     private static final ThreadLocal<Decoder> decoders = ThreadLocal.withInitial(Decoder::new);
 
     // Decode the original at a bounded size for readable text. Videos and
-    // grids with five or more columns use the cancellable provider path, as do unavailable originals.
+    // grids with more than five columns use the cancellable provider path, as do unavailable originals.
     static Bitmap detail(ImageDecoder.Source input,int side,CancellationSignal cancel) throws IOException {
         return ImageDecoder.decodeBitmap(input,(decoder,info,source) -> {
             if (cancel.isCanceled()) throw new OperationCanceledException();
@@ -256,10 +331,29 @@ final class BitmapBridge {
         });
     }
 
+    // Decode and center-crop in a single native pass when downsampling to a square tile.
+    // Keeps detail() uncropped for ResourceChecks and callers that need full aspect ratio.
+    static Bitmap detailSquare(ImageDecoder.Source input,int side,CancellationSignal cancel) throws IOException {
+        return ImageDecoder.decodeBitmap(input,(decoder,info,source) -> {
+            if (cancel.isCanceled()) throw new OperationCanceledException();
+            int[] size={info.getSize().getWidth(),info.getSize().getHeight(),side};
+            if (!MediaPlan.cropSize(size)) throw new IllegalArgumentException("Invalid preview dimensions");
+            decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setTargetSize(size[0],size[1]);
+            int edge=Math.min(size[0],size[1]);
+            if (size[0]!=size[1] && edge>=side) {
+                int x=(size[0]-edge)/2, y=(size[1]-edge)/2;
+                decoder.setCrop(new Rect(x,y,x+edge,y+edge));
+            }
+        });
+    }
+
+    // Let MediaStore reuse its video thumbnails. Opening a codec per visible
+    // tile blocks the same small worker pool used for photo and folder loads.
     private Bitmap load(Item item,int side,CancellationSignal cancel) throws IOException {
-        if (!item.video && item.columns<MediaStoreBridge.COLUMNS) {
+        if (!item.video && item.columns<=MediaStoreBridge.COLUMNS) {
             try {
-                return detail(ImageDecoder.createSource(resolver,item.uri),side,cancel);
+                return detailSquare(ImageDecoder.createSource(resolver,item.uri),side,cancel);
             } catch (IOException | RuntimeException unavailable) {
                 if (cancel.isCanceled()) throw unavailable;
             }
@@ -267,30 +361,48 @@ final class BitmapBridge {
         return resolver.loadThumbnail(item.uri,new Size(side,side),cancel);
     }
 
-    private Bitmap read(Job job) {
+    private File cacheFile(Item item,int side,boolean detailed) {
+        // Existing uncropped posters remain valid. Never reuse the older square video keys.
+        String suffix = (item.video ? "_vfull" : detailed ? "_d" : "_q") + jpegQuality + "_";
+        return new File(directory,item.key.replace('/','_').replace(':','_')+suffix+side+".jpg");
+    }
+
+    private Bitmap readDisk(Job job) {
+        Item item=job.item;
+        if (job.cancel.isCanceled()) return null;
+        int side = sides[item.columns];
+        boolean detailed = item.columns<=MediaStoreBridge.COLUMNS;
+        File file = cacheFile(item,side,detailed);
+        if (!file.isFile()) return null;
+        try {
+            Decoder decoder = decoders.get();
+            decoder.quality(detailed);
+            return BitmapFactory.decodeFile(file.getPath(), decoder.options);
+        } catch (Exception unavailable) { return null; }
+    }
+
+    private Bitmap readOriginal(Job job) {
         Item item=job.item;
         CancellationSignal cancel=job.cancel;
         if (cancel.isCanceled()) return null;
         int side = sides[item.columns];
-        File file = new File(directory,item.key.replace('/','_').replace(':','_')+"_q80_"+side+".jpg");
+        boolean detailed = item.columns<=MediaStoreBridge.COLUMNS;
+        File file = cacheFile(item,side,detailed);
         try {
             Decoder decoder = decoders.get();
-            decoder.quality(item.columns<=MediaStoreBridge.COLUMNS);
-            if (file.isFile()) {
-                Bitmap cached = BitmapFactory.decodeFile(file.getPath(), decoder.options);
-                if (cached != null) return cached;
-            }
-            if (cancel.isCanceled()) return null;
+            decoder.quality(detailed);
             Bitmap source = load(item,side,cancel);
             if (cancel.isCanceled()) {
                 source.recycle();
                 return null;
             }
-            Bitmap square = decoder.square(source,side);
+            // Keep the entire bounded video frame for FIT_CENTER in the viewer.
+            // Grid and zoom apply the same centre crop at draw time.
+            Bitmap preview = item.video ? source : decoder.square(source,side);
             // On slow devices keep speculative results in memory without JPEG writes.
             if (!closed && !flinging && !cancel.isCanceled() && (!constrained || job.rank<=0))
-                writer.execute(new Save(file,square,job.version));
-            return square;
+                writer.execute(new Save(file,preview,job.version));
+            return preview;
         } catch (Exception unavailable) { return null; }
     }
 
@@ -313,7 +425,7 @@ final class BitmapBridge {
         if (closed || (!directory.isDirectory() && !directory.mkdirs())) return;
         File temp = new File(directory,temporaryName);
         try (OutputStream stream = new BufferedOutputStream(new FileOutputStream(temp))) {
-            if (!bitmap.compress(Bitmap.CompressFormat.JPEG,JPEG_QUALITY,stream)) return;
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG,jpegQuality,stream)) return;
         } catch (IOException ignored) { return; }
         long previous = file.length();
         if (!temp.renameTo(file)) return;
@@ -349,6 +461,7 @@ final class BitmapBridge {
     }
 
     void resetWindow() {
+        diskPool.getQueue().clear();
         pool.getQueue().clear();
         for (Job job : jobs.values()) job.cancel.cancel();
         jobs.clear();
@@ -359,6 +472,7 @@ final class BitmapBridge {
         resetWindow();
         writer.getQueue().clear();
         memory.evictAll();
+        synchronized (weak) { weak.clear(); }
         writer.execute(() -> {
             diskBytes = -1;
             File[] files = directory.listFiles();
@@ -369,9 +483,13 @@ final class BitmapBridge {
     void close() {
         closed=true;
         resetWindow();
+        diskPool.shutdownNow();
         pool.shutdownNow();
         writer.shutdownNow();
-        if (ownsMemory) memory.evictAll();
+        if (ownsMemory) {
+            memory.evictAll();
+            synchronized (weak) { weak.clear(); }
+        }
     }
 }
 
@@ -391,6 +509,11 @@ final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
     private long waitUntil;
     private ViewOutlineProvider originalOutline;
     private boolean originalClip;
+    private float originalAlpha = 1f;
+
+    static float corner(int width) { return width * 0.17f; }
+
+    private final PathInterpolator ease = new PathInterpolator(0.18f,0.52f,0.24f,1f);
 
     FolderTransition(ViewGroup host, View screen, boolean opening) {
         this.host = host;
@@ -419,6 +542,9 @@ final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
         surface = opening ? screen : still;
         originalOutline = surface.getOutlineProvider();
         originalClip = surface.getClipToOutline();
+        originalAlpha = surface.getAlpha();
+        // Start hidden on open so no sharp unclipped frame flashes before onPreDraw sets the rounded outline.
+        if (opening) surface.setAlpha(0f);
         host.addView(still,new ViewGroup.LayoutParams(-1,-1));
         waitUntil = android.os.SystemClock.uptimeMillis() + (opening ? 110 : 350);
         host.getViewTreeObserver().addOnPreDrawListener(this);
@@ -431,6 +557,7 @@ final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
         frame[17] = xy[0]-origin[0]+cover.getWidth()/2f;
         frame[18] = xy[1]-origin[1]+cover.getHeight()/2f;
         frame[19] = cover.getWidth();
+        frame[20] = corner(cover.getWidth());
     }
 
     @Override public boolean onPreDraw() {
@@ -439,23 +566,28 @@ final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
             host.postInvalidateOnAnimation();
             return true;
         }
+        View cover = opening ? null : destination.get();
+        // The saved folder row can be restored one layout after the adapter binds.
+        if (!opening && cover == null && android.os.SystemClock.uptimeMillis() < waitUntil) {
+            host.postInvalidateOnAnimation();
+            return true;
+        }
         if (opening) screen.bringToFront();
         host.getViewTreeObserver().removeOnPreDrawListener(this);
         if (!opening) {
-            View cover = destination.get();
             if (cover == null) { finish(); return true; }
             locate(cover);
         }
         destination = null;
         surface.setOutlineProvider(new ViewOutlineProvider() {
             public void getOutline(View view, Outline outline) {
-                outline.setRoundRect(bounds,11*frame[2]*(1-frame[11])/frame[24]);
+                outline.setRoundRect(bounds,frame[30]);
             }
         });
         surface.setClipToOutline(true);
         apply(0);
         clock.setDuration(Math.round(frame[33]));
-        clock.setInterpolator(new PathInterpolator(0.32f,0.04f,0.25f,1f));
+        clock.setInterpolator(new android.view.animation.LinearInterpolator());
         clock.addUpdateListener(a -> apply((float)a.getAnimatedValue()));
         clock.addListener(new AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(Animator a) { finish(); }
@@ -465,7 +597,9 @@ final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
     }
 
     private void apply(float t) {
-        frame[11] = opening ? t : 1-t;
+        float progress = ease.getInterpolation(t);
+        frame[11] = opening ? progress : 1-progress;
+        frame[12] = opening ? progress : 1-t;
         MediaPlan.motion(frame,6);
         int x = Math.round(frame[28]), y = Math.round(frame[29]);
         bounds.set(x,y,(int)frame[0]-x,(int)frame[1]-y);
@@ -473,6 +607,7 @@ final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
         surface.setScaleY(frame[24]);
         surface.setTranslationX(frame[22]);
         surface.setTranslationY(frame[23]);
+        surface.setAlpha(frame[27]);
         surface.invalidateOutline();
     }
 
@@ -483,6 +618,7 @@ final class FolderTransition implements ViewTreeObserver.OnPreDrawListener {
         clock.cancel();
         surface.setOutlineProvider(originalOutline);
         surface.setClipToOutline(originalClip);
+        surface.setAlpha(originalAlpha);
         surface.setScaleX(1);
         surface.setScaleY(1);
         surface.setTranslationX(0);

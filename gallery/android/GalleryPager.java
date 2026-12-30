@@ -46,7 +46,17 @@ final class GalleryPager extends FrameLayout {
             MediaPlan.motion(frame,8);
             place(frame[11]>=1 ? frame[13] : frame[22]);
         });
+        animator.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) { setLayers(false); }
+            @Override public void onAnimationCancel(android.animation.Animator a) { if (!dragging) setLayers(false); }
+        });
         place(0);
+    }
+
+    private void setLayers(boolean sliding) {
+        int type = sliding ? LAYER_TYPE_HARDWARE : LAYER_TYPE_NONE;
+        if (photos.getLayerType()!=type) photos.setLayerType(type,null);
+        if (folders.getLayerType()!=type) folders.setLayerType(type,null);
     }
 
     MediaStoreBridge current() { return selected==0 ? photos : folders; }
@@ -71,7 +81,7 @@ final class GalleryPager extends FrameLayout {
     // A single normalized offset keeps the two edges together even on resize.
     private void place(float offset) {
         position=Math.max(0,Math.min(1,offset));
-        int x=Math.round(position*getWidth());
+        float x=position*getWidth();
         photos.setTranslationX(-x);
         folders.setTranslationX(getWidth()-x);
         photos.setVisibility(position==1 ? INVISIBLE : VISIBLE);
@@ -100,16 +110,18 @@ final class GalleryPager extends FrameLayout {
         removeCallbacks(awaitLayout);
         waiting=false;
         if (getWidth()==0 || !ValueAnimator.areAnimatorsEnabled() || position==target) {
+            setLayers(false);
             place(target);
         } else if (target==selected && !current().readyForSlide() && (position==0 || position==1)) {
-            // Only a cold first tap can arrive before the offscreen list binds.
-            deadline=android.os.SystemClock.uptimeMillis()+350;
+            // Only wait briefly for initial list layout, never for cover bitmaps.
+            deadline=android.os.SystemClock.uptimeMillis()+120;
             waiting=true;
             postOnAnimation(awaitLayout);
         } else animateTo(target,speed);
     }
 
     private void animateTo(int target,float speed) {
+        setLayers(true);
         frame[0]=getWidth();
         frame[1]=getHeight();
         frame[2]=density;
@@ -132,6 +144,7 @@ final class GalleryPager extends FrameLayout {
 
     private void beginDrag(MotionEvent e) {
         dragging=true;
+        setLayers(true);
         requested=origin;
         velocity=VelocityTracker.obtain();
         velocity.addMovement(e);
@@ -222,6 +235,7 @@ final class GalleryPager extends FrameLayout {
         animator.cancel();
         removeCallbacks(awaitLayout);
         waiting=false;
+        setLayers(false);
         place(selected);
     }
 

@@ -79,9 +79,15 @@ pub fn gallery_motion(mut v: [f32], op: i32) -> u32 {
         v[22] = (v[17]-v[0]*0.5)*(1.0-p)
         v[23] = (v[18]-v[1]*0.5)*(1.0-p)
         v[24] = scale+(1.0-scale)*p
-        v[28] = (v[0]-side)*0.5*(1.0-p)
-        v[29] = (v[1]-side)*0.5*(1.0-p)
-        v[33] = 390.0
+        // Interpolate the visible edges in screen space before undoing view scale.
+        let crop = scale*(1.0-p)/motion_max(0.001,v[24])
+        v[28] = (v[0]-side)*0.5*crop
+        v[29] = (v[1]-side)*0.5*crop
+        v[30] = v[20]*(1.0-p)/motion_max(0.001,v[24])
+        // Fade in with expansion. On return, use linear time for a slow cover dissolve.
+        let fade = motion_min(1.0,v[12]/0.48)
+        v[27] = settle_fraction(fade,0.0)
+        v[33] = 400.0
         return 1
     }
     if op == 1 || op == 2 {
@@ -244,6 +250,15 @@ test "folder expansion and return use the same square and full screen" {
     v[17] = 450.0
     v[18] = 300.0
     v[19] = 270.0
+    v[20] = 46.0
+    gallery_motion(mut v.items.slice_mut(0,34),6)
+    assert v[27] == 0.0 && motion_abs(v[30]*v[24]-46.0) < 0.01
+    v[11] = 0.5
+    v[12] = 0.24
+    gallery_motion(mut v.items.slice_mut(0,34),6)
+    assert motion_abs((1200.0-2.0*v[29])*v[24]-735.0) < 0.01
+    assert v[27] == 0.5
+    v[11] = 0.0
     gallery_motion(mut v.items.slice_mut(0,34),6)
     assert v[22] == 150.0 && v[23] == -300.0 && v[24] == 0.45
     assert v[28] == 0.0 && v[29] == 300.0

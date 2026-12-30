@@ -3,11 +3,12 @@ package dev.bloodnative.tour;
 import android.content.*;
 import android.content.res.ColorStateList;
 import android.graphics.*;
-import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.*;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
+import android.util.TypedValue;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
@@ -27,6 +28,7 @@ final class Playback {
     private final Handler main=new Handler(Looper.getMainLooper());
     private final ExecutorService writer=Executors.newSingleThreadExecutor();
     private MediaPlayer player;
+    private PopupWindow speedMenu;
     private boolean closed,muted=true,playing,tracking,saving;
     private float rate=1;
     private int duration,second=-1;
@@ -43,24 +45,28 @@ final class Playback {
             rate=state.getFloat("rate",1);
         }
         bar=new LinearLayout(host);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(4),dp(14),dp(4),0);
+        bar.setOrientation(LinearLayout.VERTICAL);
+        bar.setPadding(dp(4),dp(12),dp(4),dp(2));
         bar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
             new int[]{0x00000000,0x76000000}));
+
+        clock=label(12);
+        clock.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+        clock.setPadding(dp(54),0,0,0);
+        bar.addView(clock,-1,dp(18));
+
+        LinearLayout controlsRow=new LinearLayout(host);
+        controlsRow.setOrientation(LinearLayout.HORIZONTAL);
+        controlsRow.setGravity(Gravity.CENTER_VERTICAL);
+
         play=button();
-        bar.addView(play,dp(44),dp(48));
+        controlsRow.addView(play,new LinearLayout.LayoutParams(dp(44),dp(44)));
         play.setOnClickListener(v -> {
             playing=!playing;
             if (playing) resume(); else { surface.pause(); suspend(); }
             icons();
         });
 
-        LinearLayout timeline=new LinearLayout(host);
-        timeline.setOrientation(LinearLayout.VERTICAL);
-        clock=label(12);
-        clock.setGravity(Gravity.CENTER_VERTICAL);
-        clock.setPadding(dp(10),0,0,0);
-        timeline.addView(clock,-1,dp(20));
         seek=new SeekBar(host);
         seek.setContentDescription("Seek video");
         seek.setPadding(dp(10),0,dp(10),0);
@@ -88,14 +94,17 @@ final class Playback {
                 if (player!=null) player.seekTo(v.getProgress(),MediaPlayer.SEEK_CLOSEST);
             }
         });
-        timeline.addView(seek,-1,dp(30));
-        bar.addView(timeline,new LinearLayout.LayoutParams(0,-2,1));
+        controlsRow.addView(seek,new LinearLayout.LayoutParams(0,dp(36),1f));
+
         speed=label(14);
+        controlsRow.addView(speed,new LinearLayout.LayoutParams(dp(58),dp(44)));
         speed.setOnClickListener(v -> rates());
-        bar.addView(speed,dp(58),dp(48));
+
         sound=button();
         sound.setOnClickListener(v -> { muted=!muted; volume(); icons(); });
-        bar.addView(sound,dp(44),dp(48));
+        controlsRow.addView(sound,new LinearLayout.LayoutParams(dp(44),dp(44)));
+
+        bar.addView(controlsRow,new LinearLayout.LayoutParams(-1,dp(44)));
         icons();
         FrameLayout.LayoutParams bottom=new FrameLayout.LayoutParams(-1,dp(76),Gravity.BOTTOM);
         bottom.bottomMargin=dp(64);
@@ -137,31 +146,87 @@ final class Playback {
     }
     private ImageButton button() {
         ImageButton v=new ImageButton(host);
-        v.setBackgroundColor(Color.TRANSPARENT);
-        v.setColorFilter(Color.WHITE);
+        GradientDrawable mask=new GradientDrawable();
+        mask.setShape(GradientDrawable.OVAL);
+        mask.setColor(Color.WHITE);
+        v.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),null,mask));
+        v.setScaleType(ImageView.ScaleType.CENTER);
         return v;
     }
+    private static String rateLabel(float value) {
+        if (value==1f) return "1.0×";
+        if (value==2f) return "2.0×";
+        return value+"×";
+    }
     private void icons() {
-        play.setImageResource(playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+        play.setImageResource(playing ? R.drawable.player_pause : R.drawable.player_play);
         play.setContentDescription(playing ? "Pause" : "Play");
         sound.setImageResource(muted ? R.drawable.player_muted : R.drawable.player_sound);
         sound.setContentDescription(muted ? "Unmute" : "Mute");
-        speed.setText(rate==1 ? "Speed" : rate+"×");
+        speed.setText(rate==1 ? "Speed" : rateLabel(rate));
     }
     private void volume() {
         float level=muted ? 0 : 1;
         if (player!=null) player.setVolume(level,level);
     }
+    private void dismissRates() {
+        if (speedMenu!=null) {
+            speedMenu.dismiss();
+            speedMenu=null;
+        }
+    }
     private void rates() {
-        PopupMenu menu=new PopupMenu(host,speed,Gravity.END);
-        for (int i=0;i<RATES.length;i++) menu.getMenu().add(1,i,i,RATES[i]+"×");
-        menu.getMenu().setGroupCheckable(1,true,true);
-        for (int i=0;i<RATES.length;i++) if (rate==RATES[i]) menu.getMenu().getItem(i).setChecked(true);
-        menu.setOnMenuItemClickListener(item -> {
-            setRate(RATES[item.getItemId()]);
-            return true;
-        });
-        menu.show();
+        dismissRates();
+        int panelColor=0xff1e1e1e;
+        int ink=0xfff3f6ff;
+        int accent=0xff96c4ff;
+        LinearLayout panel=new LinearLayout(host);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(0,dp(4),0,dp(4));
+        GradientDrawable bg=new GradientDrawable();
+        bg.setColor(panelColor);
+        bg.setCornerRadius(dp(16));
+        panel.setBackground(bg);
+        panel.setElevation(dp(8));
+        panel.setClipToOutline(true);
+        for (float value:RATES) {
+            boolean selected=rate==value;
+            LinearLayout row=new LinearLayout(host);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(16),0,dp(14),0);
+            row.setBackground(new RippleDrawable(ColorStateList.valueOf(0x24ffffff),null,new ColorDrawable(Color.WHITE)));
+            TextView text=new TextView(host);
+            text.setText(rateLabel(value));
+            text.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+            text.setTextColor(selected ? accent : ink);
+            if (selected) text.setTypeface(Typeface.create("sans-serif-medium",Typeface.NORMAL));
+            row.addView(text,new LinearLayout.LayoutParams(0,-2,1f));
+            if (selected) {
+                ImageView check=new ImageView(host);
+                check.setImageResource(R.drawable.player_check);
+                row.addView(check,new LinearLayout.LayoutParams(dp(18),dp(18)));
+            } else {
+                row.addView(new View(host),new LinearLayout.LayoutParams(dp(18),dp(18)));
+            }
+            row.setOnClickListener(v -> {
+                dismissRates();
+                setRate(value);
+            });
+            panel.addView(row,new LinearLayout.LayoutParams(-1,dp(46)));
+        }
+        int width=dp(148);
+        int height=dp(8+RATES.length*46);
+        PopupWindow popup=speedMenu=new PopupWindow(panel,width,ViewGroup.LayoutParams.WRAP_CONTENT,true);
+        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        popup.setOutsideTouchable(true);
+        popup.setElevation(dp(8));
+        popup.setOnDismissListener(() -> { if (speedMenu==popup) speedMenu=null; });
+        int[] loc=new int[2];
+        speed.getLocationOnScreen(loc);
+        int x=Math.max(dp(10),loc[0]+speed.getWidth()-width);
+        int y=Math.max(dp(10),loc[1]-height-dp(6));
+        popup.showAtLocation(overlay,Gravity.NO_GRAVITY,x,y);
     }
     private void setRate(float value) {
         if (player==null) return;
@@ -194,7 +259,7 @@ final class Playback {
     void visible(boolean show) {
         if (show==(bar.getVisibility()==View.VISIBLE)) return;
         bar.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
-        if (!show) preview.setVisibility(View.GONE);
+        if (!show) { preview.setVisibility(View.GONE); dismissRates(); }
         main.removeCallbacks(tick);
         if (show) main.post(tick);
     }
@@ -296,6 +361,7 @@ final class Playback {
     }
     void close() {
         closed=true;
+        dismissRates();
         main.removeCallbacks(tick);
         main.removeCallbacks(dismissPreview);
         writer.shutdown();

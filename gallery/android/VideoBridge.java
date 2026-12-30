@@ -32,10 +32,24 @@ public final class VideoBridge extends Activity {
     private View shade;
     private final int[] adjacent = {-1,-1};
     private final ImageView[] sides = new ImageView[2];
+    private static final class FrameEntry {
+        final Bitmap bitmap;
+        final boolean downsampled;
+        final int viewW, viewH;
+        FrameEntry(Bitmap bitmap, boolean downsampled, int viewW, int viewH) {
+            this.bitmap = bitmap;
+            this.downsampled = downsampled;
+            this.viewW = viewW;
+            this.viewH = viewH;
+        }
+    }
+
     private final android.util.LruCache<Uri,Bitmap> previews = new android.util.LruCache<>(3);
-    private final ThreadPoolExecutor loader = new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
-        new LinkedBlockingQueue<>());
+    private android.util.LruCache<Uri,FrameEntry> fullPreviews;
+    private ThreadPoolExecutor loader;
     private android.os.CancellationSignal sideReads;
+    private android.os.CancellationSignal activeDecodeSignal;
+    private Runnable pendingUpgrade;
     private boolean constrained;
     private int previewSide;
     private int pixelLimit;
@@ -43,6 +57,17 @@ public final class VideoBridge extends Activity {
     static int photoBudget(long heapBytes,boolean constrained) {
         // Leave room for the visible photo, the next decode, the grid and video surfaces.
         return constrained ? (int)Math.max(1000000L,Math.min(3000000L,heapBytes/48)) : 8000000;
+    }
+
+    private void cancelActiveReads() {
+        if (pendingUpgrade != null) {
+            if (stage != null) stage.removeCallbacks(pendingUpgrade);
+            pendingUpgrade = null;
+        }
+        if (activeDecodeSignal != null) {
+            activeDecodeSignal.cancel();
+            activeDecodeSignal = null;
+        }
     }
 
     private void cancelSides() {
@@ -62,13 +87,24 @@ public final class VideoBridge extends Activity {
     private AndroidActions controls;
     private ImageView photo;
     private VideoView video;
+    private ImageView dragPoster;
+    private ImageView videoPoster;
+    private final RectF posterBounds = new RectF();
+    private boolean videoReady;
+    private Bitmap closingVideoFrame;
     private ScaleGestureDetector pinch;
     private GestureDetector taps;
     private MediaIndex album;
     // Keep the immutable scan shared with the grid. Only copies made in this
     // viewer need additional entries while the grid refreshes asynchronously.
     private final android.util.SparseLongArray copies=new android.util.SparseLongArray();
+    private final android.util.SparseBooleanArray removed=new android.util.SparseBooleanArray();
     private long singleId;
+
+    private boolean isSkipped(int logical) {
+        return removed.get(logical)
+            || (album != null && (album.mask & 8) != 0 && copies.get(logical) == 0 && !controls.stillFavourite(idAt(logical)));
+    }
 
     private int originalIndex(int logical) {
         int offset=0;
@@ -93,6 +129,12 @@ public final class VideoBridge extends Activity {
             copies.removeAt(i);
             copies.put(key+1,value);
         }
+        for(int i=removed.size()-1;i>=0 && removed.keyAt(i)>=index;i--){
+            int key=removed.keyAt(i);
+            boolean value=removed.valueAt(i);
+            removed.delete(key);
+            removed.put(key+1,value);
+        }
         copies.put(index,id);
         uri=uriAt(index);
         movie=id<0;
@@ -115,6 +157,7 @@ public final class VideoBridge extends Activity {
         source = new WeakReference<>(media);
         activity.startActivityForResult(new Intent(activity, VideoBridge.class).setData(media.uri(index))
             .putExtra("trash",trash).putExtra("index",index).putExtra("video",media.id(index)<0),MediaStoreBridge.VIEWER);
+        activity.overridePendingTransition(0,0);
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -122,8 +165,18 @@ public final class VideoBridge extends Activity {
         Runtime runtime=Runtime.getRuntime();
         constrained=getSystemService(android.app.ActivityManager.class).isLowRamDevice()
             || runtime.maxMemory()<=192L*1024*1024 || runtime.availableProcessors()<=4;
+        int loaderThreads = constrained ? 1 : 2;
+        loader = new ThreadPoolExecutor(loaderThreads,loaderThreads,10,TimeUnit.SECONDS,
+            new LinkedBlockingQueue<>());
+        loader.allowCoreThreadTimeOut(true);
         previewSide=constrained ? 512 : 960;
         pixelLimit=photoBudget(runtime.maxMemory(),constrained);
+        int sideBudget = constrained
+            ? (int)Math.min(12L*1024*1024, runtime.maxMemory()/10)
+            : (int)Math.min(36L*1024*1024, runtime.maxMemory()/6);
+        fullPreviews = new android.util.LruCache<Uri,FrameEntry>(Math.max(1, sideBudget)) {
+            @Override protected int sizeOf(Uri key, FrameEntry entry) { return entry.bitmap.getAllocationByteCount(); }
+        };
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         dark = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
@@ -143,6 +196,8 @@ public final class VideoBridge extends Activity {
         if(state!=null){
             long[] changes=state.getLongArray("viewerCopies");
             if(changes!=null)for(int i=0;i<changes.length;i+=2)copies.append((int)changes[i],changes[i+1]);
+            int[] gone=state.getIntArray("viewerRemoved");
+            if(gone!=null)for(int pos:gone)removed.put(pos,true);
             singleId=state.getLong("singleId");
             if(singleId!=0)album=null;
         }
@@ -175,14 +230,14 @@ public final class VideoBridge extends Activity {
         overlay = new FrameLayout(this);
         overlay.addView(controls);
         root.addView(overlay);
-        opening = state == null && !movie && grid() != null && grid().thumbnail(uri) != null
+        opening = state == null && grid() != null && grid().thumbnail(uri) != null
             && ValueAnimator.areAnimatorsEnabled();
         if (opening) {
             shade.setAlpha(0f);
             stage.setAlpha(0f);
             overlay.setAlpha(0f);
             // A slow provider must not leave an unresponsive transparent window.
-            stage.postDelayed(this::finishOpeningIfWaiting, 300);
+            stage.postDelayed(this::finishOpeningIfWaiting, 450);
         }
         setContentView(root);
         systemBars();
@@ -323,6 +378,37 @@ public final class VideoBridge extends Activity {
         return MediaPlan.motion(frame,op);
     }
 
+    private void updateVideoDragPoster(boolean draggingHorizontal) {
+        if (!movie || video == null) {
+            if (dragPoster != null) { stage.removeView(dragPoster); dragPoster = null; }
+            return;
+        }
+        if (draggingHorizontal) {
+            if (dragPoster == null) {
+                video.pause();
+                Bitmap frameBmp;
+                if (closing && closingVideoFrame != null) {
+                    frameBmp = closingVideoFrame;
+                } else {
+                    MediaStoreBridge g = grid();
+                    Bitmap gridThumb = (closing || opening) && g != null ? g.visiblePreview(uri) : null;
+                    frameBmp = gridThumb != null ? gridThumb : previews.get(uri);
+                    if (frameBmp == null) frameBmp = preview(uri);
+                }
+                dragPoster = new ImageView(this);
+                dragPoster.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                if (frameBmp != null) dragPoster.setImageBitmap(frameBmp);
+                stage.addView(dragPoster, new FrameLayout.LayoutParams(-1,-1));
+                // Hide SurfaceView while translating/closing so HWComposer cannot tear or clip it.
+                video.setVisibility(View.INVISIBLE);
+            }
+        } else if (dragPoster != null) {
+            video.setVisibility(View.VISIBLE);
+            stage.removeView(dragPoster);
+            dragPoster = null;
+        }
+    }
+
     private void renderFrame() {
         stage.setTranslationX(frame[22]);
         stage.setTranslationY(frame[23]);
@@ -336,6 +422,8 @@ public final class VideoBridge extends Activity {
             clip.set(x,y,stage.getWidth()-x,stage.getHeight()-y);
             stage.setClipBounds(clip);
         }
+        updateVideoDragPoster(closing || (!opening && this.frame[10] == 1));
+        if (opening && movie && video != null) video.setVisibility(View.INVISIBLE);
         for (int i=0; i<2; i++) {
             sides[i].setTranslationX(frame[30+i]);
             boolean visible = !closing && this.frame[10] == 1 && (i == 0 ? frame[22] > 0 : frame[22] < 0);
@@ -398,6 +486,8 @@ public final class VideoBridge extends Activity {
     }
 
     private void resetDrag() {
+        if (!closing && !opening) stage.setClipBounds(null);
+        updateVideoDragPoster(false);
         if (plan(RESET,0)) renderFrame();
     }
 
@@ -414,15 +504,59 @@ public final class VideoBridge extends Activity {
         frame[19] = target == null ? 0 : target.width();
         frame[20] = transform[10];
         frame[21] = transform[11];
-        if (video != null) {
+        if (opening && videoPoster != null && videoPoster.getDrawable() != null) {
+            // The invisible VideoView has no prepared dimensions yet.
+            posterBounds.set(videoPoster.getDrawable().getBounds());
+            videoPoster.getImageMatrix().mapRect(posterBounds);
+            frame[20] = posterBounds.width();
+            frame[21] = posterBounds.height();
+        } else if (video != null) {
             frame[20] = video.getWidth();
             frame[21] = video.getHeight();
         }
     }
 
+    private void revealVideo(int run) {
+        ImageView poster = videoPoster;
+        if (run != generation || poster == null || closing || opening || videoReady) return;
+        videoReady = true;
+        poster.animate().alpha(0f).setDuration(140).withEndAction(() -> {
+            if (videoPoster != poster) return;
+            stage.removeView(poster);
+            videoPoster = null;
+        }).start();
+    }
+
+    // Paused seeks may never report RENDERING_START. Check for a queued
+    // surface buffer instead of guessing that it arrived after a fixed delay.
+    private void checkPausedFrame(int run, Bitmap probe, int attempts) {
+        if (run != generation || videoPoster == null || videoReady || closing) return;
+        if (!opening && video.getHolder().getSurface().isValid()) {
+            try {
+                PixelCopy.request(video, probe, status -> {
+                    if (status == PixelCopy.SUCCESS) revealVideo(run);
+                    else retryPausedFrame(run,probe,attempts);
+                }, stage.getHandler());
+                return;
+            } catch (IllegalArgumentException unavailable) {
+                // The surface can be recreated during navigation.
+            }
+        }
+        retryPausedFrame(run,probe,attempts);
+    }
+
+    private void retryPausedFrame(int run, Bitmap probe, int attempts) {
+        if (run != generation || videoReady || closing) return;
+        if (attempts > 0) stage.postDelayed(() -> checkPausedFrame(run,probe,attempts-1),48);
+        else revealVideo(run);
+    }
+
     private void finishOpeningIfWaiting() {
         if (!opening || motion != null || isFinishing() || isDestroyed()) return;
         opening = false;
+        stage.setClipBounds(null);
+        updateVideoDragPoster(false);
+        if (movie && video != null) video.setVisibility(View.VISIBLE);
         if (grid() != null) grid().reserveTile(uri);
         stage.setAlpha(1f);
         shade.setAlpha(1f);
@@ -430,6 +564,8 @@ public final class VideoBridge extends Activity {
     }
 
     private void expandFromTile() {
+        // Never restart the opening expand animation while one is already running (e.g. from 2x upgrade).
+        if (!opening || motion != null) return;
         Rect tile = grid() == null ? null : grid().thumbnail(uri);
         if (tile == null) { finishOpeningIfWaiting(); return; }
         grid().reserveTile(uri);
@@ -443,7 +579,28 @@ public final class VideoBridge extends Activity {
             opening = false;
             stage.setClipBounds(null);
             resetDrag();
+            if (movie && video != null) video.setVisibility(View.VISIBLE);
         });
+    }
+
+    private void startCloseAnimation() {
+        if (movie) {
+            updateVideoDragPoster(true);
+            if (grid() != null) grid().reserveTile(null);
+        }
+        setTileTarget(grid() == null ? null : grid().thumbnail(uri));
+        if (!plan(DISMISS,0)) { finish(); return; }
+        if (photo != null) photo.animate().scaleX(1).scaleY(1).translationX(0).translationY(0).setDuration(180).start();
+        animate(Math.round(frame[33]), t -> {
+            if (plan(DISMISS,t)) {
+                renderFrame();
+                // Cross-fade the shrinking video frame softly into the grid tile over the tail.
+                if (movie && dragPoster != null && frame[19] > 0) {
+                    float fade = Math.max(0f, Math.min(1f, (t - 0.45f) / 0.55f));
+                    stage.setAlpha(1f - fade * fade);
+                }
+            }
+        }, () -> { finish(); overridePendingTransition(0,0); });
     }
 
     @Override public void onBackPressed() {
@@ -455,12 +612,26 @@ public final class VideoBridge extends Activity {
             return;
         }
         closing = true;
-        setTileTarget(grid() == null ? null : grid().thumbnail(uri));
-        if (!plan(DISMISS,0)) { finish(); return; }
-        if (photo != null) photo.animate().scaleX(1).scaleY(1).translationX(0).translationY(0).setDuration(180).start();
-        animate(Math.round(frame[33]), t -> {
-            if (plan(DISMISS,t)) renderFrame();
-        }, () -> { finish(); overridePendingTransition(0,0); });
+        if (movie && video != null && video.getWidth() > 0 && video.getHeight() > 0
+                && video.getHolder().getSurface().isValid() && videoPoster == null) {
+            video.pause();
+            int w = video.getWidth(), h = video.getHeight();
+            float scale = Math.min(1f, 960f / Math.max(w, h));
+            Bitmap snap = Bitmap.createBitmap(Math.max(1, Math.round(w * scale)),
+                Math.max(1, Math.round(h * scale)), Bitmap.Config.ARGB_8888);
+            try {
+                PixelCopy.request(video, snap, status -> {
+                    if (isFinishing() || isDestroyed()) { snap.recycle(); return; }
+                    if (status == PixelCopy.SUCCESS) closingVideoFrame = snap;
+                    else snap.recycle();
+                    startCloseAnimation();
+                }, stage.getHandler() != null ? stage.getHandler() : new android.os.Handler(android.os.Looper.getMainLooper()));
+                return;
+            } catch (IllegalArgumentException ignored) {
+                snap.recycle();
+            }
+        }
+        startCloseAnimation();
     }
 
     private Bitmap preview(Uri key) {
@@ -475,42 +646,211 @@ public final class VideoBridge extends Activity {
         if (folderGrid!=null) folderGrid.onStarChanged();
     }
 
-    private void prepareSides(int run) {
+    private boolean matchesViewport(FrameEntry entry, int w, int h) {
+        return entry != null && Math.abs(entry.viewW - w) <= 8 && Math.abs(entry.viewH - h) <= 8;
+    }
+
+    private int[] viewportSize() {
+        if (stage.getWidth() > 0 && stage.getHeight() > 0) {
+            return new int[]{stage.getWidth(), stage.getHeight()};
+        }
+        // Use real window bounds so pre-layout decodes match post-layout stage size
+        // under edge-to-edge system bars (avoiding cache misses on the first swipe).
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            android.graphics.Rect bounds = getWindowManager().getCurrentWindowMetrics().getBounds();
+            return new int[]{Math.max(1, bounds.width()), Math.max(1, bounds.height())};
+        }
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        return new int[]{Math.max(1, dm.widthPixels), Math.max(1, dm.heightPixels)};
+    }
+
+    private Bitmap decodeFitted(Uri target, int w, int h, float maxQuality, int run,
+                                android.os.CancellationSignal cancel, boolean[] downsampled) throws java.io.IOException {
+        float quality = Math.min(maxQuality, (float)Math.sqrt(pixelLimit / ((double)w * h)));
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), target),
+            (d, info, source) -> {
+                if (run != generation || (cancel != null && cancel.isCanceled()))
+                    throw new java.util.concurrent.CancellationException();
+                int[] size = {info.getSize().getWidth(), info.getSize().getHeight(),
+                    Math.round(w * quality), Math.round(h * quality)};
+                if (!MediaPlan.fit(size)) throw new IllegalArgumentException("Invalid image size");
+                if (downsampled != null)
+                    downsampled[0] = size[0] < info.getSize().getWidth() || size[1] < info.getSize().getHeight();
+                d.setTargetSize(size[0], size[1]);
+            });
+    }
+
+    private void cacheFull(Uri key, Bitmap bitmap, boolean downsampled, int viewW, int viewH) {
+        int bytes = bitmap.getAllocationByteCount();
+        if (bytes > fullPreviews.maxSize()) return;
+        fullPreviews.put(key, new FrameEntry(bitmap, downsampled, viewW, viewH));
+    }
+
+    private void scheduleUpgrade(int run, Uri target, int w, int h, long delayMs) {
+        if (pendingUpgrade != null) stage.removeCallbacks(pendingUpgrade);
+        pendingUpgrade = () -> {
+            pendingUpgrade = null;
+            if (run != generation || closing || isFinishing()) return;
+            android.os.CancellationSignal signal = activeDecodeSignal = new android.os.CancellationSignal();
+            decoder.execute(() -> decode(run, target, w, h, true, signal));
+        };
+        stage.postDelayed(pendingUpgrade, delayMs);
+    }
+
+    void removeCurrent() {
+        if (closing || isFinishing() || isDestroyed()) return;
+        previews.remove(uri);
+        fullPreviews.remove(uri);
+        removed.put(index, true);
+        int count = (album == null ? 1 : album.count) + copies.size();
+        int target = -1, dir = 1;
+        for (int i = index + 1; i < count; i++) {
+            if (!isSkipped(i)) { target = i; dir = 1; break; }
+        }
+        if (target < 0) {
+            for (int i = index - 1; i >= 0; i--) {
+                if (!isSkipped(i)) { target = i; dir = -1; break; }
+            }
+        }
+        MediaStoreBridge g = grid();
+        if (g != null) g.refresh();
+        if (folderGrid != null) folderGrid.refresh();
+        if (target < 0) { finish(); return; }
+        if (motion != null) {
+            motion.removeAllListeners();
+            motion.cancel();
+            motion = null;
+        }
+        if (zoomMotion != null) { zoomMotion.cancel(); zoomMotion = null; }
+        if (playback != null) playback.suspend();
+        if (video != null) video.pause();
+        cancelActiveReads();
+        cancelSides();
+        frame[10] = 0;
+        frame[32] = 0;
+        stage.setClipBounds(null);
+        updateVideoDragPoster(true);
+        final int nextIndex = target;
+        final int slideDir = dir;
+        final Uri nextUri = uriAt(nextIndex);
+        final boolean nextVideo = idAt(nextIndex) < 0;
+        final ImageView incoming = sides[slideDir < 0 ? 0 : 1];
+        int[] vp = viewportSize();
+        FrameEntry cached = nextVideo ? null : fullPreviews.get(nextUri);
+        Bitmap bmp = cached != null ? cached.bitmap : previews.get(nextUri);
+        if (bmp == null) bmp = preview(nextUri);
+        incoming.setImageBitmap(bmp);
+        float w = Math.max(1, stage.getWidth() > 0 ? stage.getWidth() : vp[0]);
+        incoming.setTranslationX(slideDir * w);
+        incoming.setVisibility(View.VISIBLE);
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            incoming.setTranslationX(0);
+            incoming.setVisibility(View.INVISIBLE);
+            stage.setTranslationX(0);
+            index = nextIndex;
+            uri = nextUri;
+            movie = nextVideo;
+            position = 0;
+            getIntent().setData(uri).putExtra("video", movie);
+            show(null);
+            if (g != null) g.reveal(uri, album, copies.get(index) == 0 ? originalIndex(index) : -1);
+            return;
+        }
+        ValueAnimator anim = motion = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(220);
+        anim.setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f));
+        anim.addUpdateListener(a -> {
+            float t = (float)a.getAnimatedValue();
+            stage.setTranslationX(-slideDir * w * t);
+            incoming.setTranslationX(slideDir * w * (1f - t));
+        });
+        anim.addListener(new android.animation.AnimatorListenerAdapter() {
+            public void onAnimationEnd(android.animation.Animator a) {
+                if (motion == anim) motion = null;
+                if (closing || isFinishing() || isDestroyed()) return;
+                stage.setTranslationX(0);
+                incoming.setTranslationX(0);
+                incoming.setVisibility(View.INVISIBLE);
+                index = nextIndex;
+                uri = nextUri;
+                movie = nextVideo;
+                position = 0;
+                getIntent().setData(uri).putExtra("video", movie);
+                show(null);
+                MediaStoreBridge parent = grid();
+                if (parent != null) parent.reveal(uri, album, copies.get(index) == 0 ? originalIndex(index) : -1);
+            }
+        });
+        anim.start();
+    }
+
+    private void prepareSides(int run, boolean delay) {
         cancelSides();
         android.os.CancellationSignal signal=sideReads=new android.os.CancellationSignal();
+        int[] vp = viewportSize();
+        int w = vp[0], h = vp[1];
         for (int i=0; i<2; i++) {
             int step = i == 0 ? -1 : 1;
             int next = index + step;
             int count=(album==null?1:album.count)+copies.size();
             // Keep the open item available for undo, but skip removed items on later swipes.
-            if (album != null && (album.mask & 8) != 0) {
-                while (next >= 0 && next < count && copies.get(next)==0 && !controls.stillFavourite(idAt(next)))
-                    next += step;
-            }
+            while (next >= 0 && next < count && isSkipped(next))
+                next += step;
             adjacent[i] = next >= 0 && next < count ? next : -1;
             ImageView side = sides[i];
             side.setImageDrawable(null);
             if (next < 0 || next >= count) continue;
             Uri key = uriAt(next);
-            Bitmap cached = previews.get(key);
-            if (cached != null) { side.setImageBitmap(cached); continue; }
-            side.setImageBitmap(preview(key));
+            boolean isVideo = idAt(next) < 0;
+            if (isVideo) {
+                Bitmap cachedVideo = previews.get(key);
+                if (cachedVideo != null) { side.setImageBitmap(cachedVideo); continue; }
+                side.setImageBitmap(preview(key));
+            } else {
+                FrameEntry ready = fullPreviews.get(key);
+                if (ready != null) {
+                    side.setImageBitmap(ready.bitmap);
+                    if (matchesViewport(ready, w, h)) continue;
+                } else {
+                    Bitmap fallback = previews.get(key);
+                    side.setImageBitmap(fallback != null ? fallback : preview(key));
+                }
+            }
             Runnable load=() -> {
                 if (run!=generation || signal.isCanceled() || closing) return;
                 loader.execute(() -> {
                     if (run!=generation || signal.isCanceled()) return;
-                    try {
-                        Bitmap bitmap = getContentResolver().loadThumbnail(key,new android.util.Size(previewSide,previewSide),signal);
-                        runOnUiThread(() -> {
-                            if (run!=generation || signal.isCanceled()) return;
-                            previews.put(key,bitmap);
-                            side.setImageBitmap(bitmap);
-                        });
-                    } catch (Exception ignored) { /* Full decode still runs on selection. */ }
+                    Bitmap bitmap = null;
+                    boolean[] downsampled = isVideo ? null : new boolean[]{false};
+                    boolean fromOriginal = false;
+                    if (!isVideo) {
+                        try {
+                            bitmap = decodeFitted(key, w, h, 1f, run, signal, downsampled);
+                            fromOriginal = bitmap != null;
+                        } catch (Exception ignored) { /* Fall back to provider thumbnail. */ }
+                    }
+                    if (bitmap == null && !signal.isCanceled() && run == generation) {
+                        try {
+                            bitmap = getContentResolver().loadThumbnail(key,new android.util.Size(previewSide,previewSide),signal);
+                        } catch (Exception ignored) { /* Full decode still runs on selection. */ }
+                    }
+                    if (bitmap == null || signal.isCanceled() || run != generation) return;
+                    Bitmap loaded = bitmap;
+                    boolean storeFull = fromOriginal;
+                    boolean wasDownsampled = downsampled != null && downsampled[0];
+                    runOnUiThread(() -> {
+                        if (run!=generation || signal.isCanceled() || closing || isFinishing()) return;
+                        if (storeFull) cacheFull(key, loaded, wasDownsampled, w, h);
+                        else previews.put(key, loaded);
+                        side.setImageBitmap(loaded);
+                    });
                 });
             };
-            // Let the selected item start reading before speculative neighbours.
-            stage.postDelayed(load,constrained ? 120 : 32);
+            // Pre-decode neighbours immediately when the current photo is already cached.
+            long wait = !delay ? 0 : (constrained ? 120 : 16);
+            if (wait == 0) load.run();
+            else stage.postDelayed(load, wait);
         }
     }
 
@@ -595,6 +935,11 @@ public final class VideoBridge extends Activity {
     private void show(Bundle state) {
         if (zoomMotion!=null) zoomMotion.cancel();
         if (playback!=null) { playback.close(); playback=null; }
+        cancelActiveReads();
+        if (!opening && !closing) stage.setClipBounds(null);
+        dragPoster = null;
+        videoPoster = null;
+        videoReady = false;
         int run = ++generation;
         long time = 0;
         boolean favourite = false;
@@ -605,12 +950,19 @@ public final class VideoBridge extends Activity {
         }
         if (!opening && grid() != null) grid().reserveTile(uri);
         controls.bind(uri,movie,time,favourite);
-        prepareSides(run);
+        int[] initialVp = viewportSize();
+        boolean currentCached = !movie && matchesViewport(fullPreviews.get(uri), initialVp[0], initialVp[1]);
+        prepareSides(run, !currentCached);
         decoder.getQueue().clear();
         if (video != null) { video.stopPlayback(); video = null; }
         if (movie || photo == null) {
             stage.removeAllViews();
             photo = null;
+        } else {
+            photo.setScaleX(1f);
+            photo.setScaleY(1f);
+            photo.setTranslationX(0f);
+            photo.setTranslationY(0f);
         }
         transform[0] = 1;
         transform[1] = transform[2] = 0;
@@ -621,30 +973,31 @@ public final class VideoBridge extends Activity {
             playback=new Playback(this,player,overlay,state);
             syncPlayback();
             stage.addView(player, new FrameLayout.LayoutParams(-1,-1,Gravity.CENTER));
-            if (initial != null) {
-                ImageView poster = new ImageView(this);
-                poster.setImageBitmap(initial);
-                stage.addView(poster, new FrameLayout.LayoutParams(-1,-1));
-                player.setOnInfoListener((p,what,extra) -> {
-                    if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
-                        stage.removeView(poster);
-                    return false;
-                });
-            }
+            if (opening) player.setVisibility(View.INVISIBLE);
+            ImageView poster = videoPoster = new ImageView(this);
+            poster.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            if (initial != null) poster.setImageBitmap(initial);
+            stage.addView(poster, new FrameLayout.LayoutParams(-1,-1));
+            player.setOnInfoListener((p,what,extra) -> {
+                if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
+                    revealVideo(run);
+                return false;
+            });
             player.setOnErrorListener((p,what,extra) -> { failed(run); return true; });
             player.setOnPreparedListener(p -> {
                 if (run != generation) return;
                 p.setLooping(!editing);
-                // A paused first frame can arrive without a rendering-start event.
                 p.setOnSeekCompleteListener(done -> {
                     if (run!=generation) return;
-                    if (stage.getChildCount()>1) stage.removeViewAt(1);
+                    if (!videoReady && videoPoster != null)
+                        checkPausedFrame(run,Bitmap.createBitmap(1,1,Bitmap.Config.ARGB_8888),8);
                     playback.seekComplete();
                 });
                 playback.prepared(p);
                 player.seekTo(Math.max(1,position));
             });
             player.setVideoURI(uri);
+            if (opening) stage.post(() -> { if (run == generation && opening && motion == null) expandFromTile(); });
             if (resumed && !inAlbum()) playback.resume();
         } else {
             if (photo == null) {
@@ -653,37 +1006,52 @@ public final class VideoBridge extends Activity {
                 stage.addView(photo, new FrameLayout.LayoutParams(-1,-1));
             }
             ImageView image = photo;
-            image.setImageBitmap(initial);
             Uri target = uri;
-            image.post(() -> {
-                if (run != generation || closing || isFinishing()) return;
-                int w = Math.max(1,image.getWidth()), h = Math.max(1,image.getHeight());
-                decoder.execute(() -> decode(run,target,w,h));
-            });
+            int[] vp = viewportSize();
+            int w = vp[0], h = vp[1];
+            FrameEntry ready = fullPreviews.get(target);
+            if (matchesViewport(ready, w, h)) {
+                Bitmap bitmap = ready.bitmap;
+                float fit = Math.min((float)w/bitmap.getWidth(), (float)h/bitmap.getHeight());
+                transform[10] = bitmap.getWidth()*fit;
+                transform[11] = bitmap.getHeight()*fit;
+                image.setImageBitmap(bitmap);
+                if (opening && motion == null) expandFromTile();
+                // Upgrade to 2x lazily only when the original was actually downsampled.
+                if (ready.downsampled && pixelLimit > (long)w * h) {
+                    scheduleUpgrade(run, target, w, h, opening ? 320 : 120);
+                }
+            } else {
+                // Always show the best available bitmap (stale full > preview > tile) to avoid black flashes.
+                Bitmap fallback = ready != null ? ready.bitmap : previews.get(target);
+                image.setImageBitmap(fallback != null ? fallback : initial);
+                // Start decoding immediately using full window bounds instead of waiting for layout.
+                android.os.CancellationSignal signal = activeDecodeSignal = new android.os.CancellationSignal();
+                decoder.execute(() -> decode(run, target, w, h, false, signal));
+            }
         }
     }
 
-    private void decode(int run, Uri target, int w, int h) {
-        if (run!=generation) return;
+    private void decode(int run, Uri target, int w, int h, boolean highRes, android.os.CancellationSignal signal) {
+        if (run!=generation || (signal != null && signal.isCanceled())) return;
         try {
-            Bitmap bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),target),
-                (d,info,source) -> {
-                    if (run!=generation) throw new java.util.concurrent.CancellationException();
-                    // Retain more detail for zoom without decoding unbounded originals.
-                    float quality=Math.min(2f,(float)Math.sqrt(pixelLimit/((double)w*h)));
-                    int[] size = {info.getSize().getWidth(), info.getSize().getHeight(), Math.round(w*quality), Math.round(h*quality)};
-                    if (!MediaPlan.fit(size)) throw new IllegalArgumentException("Invalid image size");
-                    d.setTargetSize(size[0],size[1]);
-                });
+            final boolean[] downsampled = {false};
+            Bitmap bitmap = decodeFitted(target, w, h, highRes ? 2f : 1f, run, signal, downsampled);
+            if (run != generation || (signal != null && signal.isCanceled())) return;
             runOnUiThread(() -> {
-                if (run != generation || closing || isFinishing()) return;
+                if (run != generation || (signal != null && signal.isCanceled()) || closing || isFinishing()) return;
+                if (!highRes) cacheFull(target, bitmap, downsampled[0], w, h);
                 float fit = Math.min((float)w/bitmap.getWidth(),(float)h/bitmap.getHeight());
                 transform[10] = bitmap.getWidth()*fit;
                 transform[11] = bitmap.getHeight()*fit;
                 photo.setImageBitmap(bitmap);
-                if (opening) expandFromTile();
+                if (opening && motion == null) expandFromTile();
+                // Upgrade in the background only if the source actually has more pixels for zoom.
+                if (!highRes && downsampled[0] && pixelLimit > (long)w * h) {
+                    scheduleUpgrade(run, target, w, h, opening ? 320 : 120);
+                }
             });
-        } catch (Exception e) { if (run==generation) runOnUiThread(() -> failed(run)); }
+        } catch (Exception e) { if (run==generation && !highRes && (signal == null || !signal.isCanceled())) runOnUiThread(() -> failed(run)); }
     }
 
     private void failed(int run) {
@@ -762,8 +1130,10 @@ public final class VideoBridge extends Activity {
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         if (level>=10) {
+            cancelActiveReads();
             cancelSides();
             previews.evictAll();
+            fullPreviews.evictAll();
         }
         if (folderGrid==null) return;
         if (!albumVisible && (level==15 || level>=40)) {
@@ -814,6 +1184,9 @@ public final class VideoBridge extends Activity {
             changes[i*2+1]=copies.valueAt(i);
         }
         state.putLongArray("viewerCopies",changes);
+        int[] gone=new int[removed.size()];
+        for(int i=0;i<removed.size();i++) gone[i]=removed.keyAt(i);
+        state.putIntArray("viewerRemoved",gone);
         state.putInt("position",position);
         if (playback!=null) playback.save(state);
         if (controls != null) controls.save(state);
@@ -843,8 +1216,12 @@ public final class VideoBridge extends Activity {
             motion.cancel();
         }
         if (velocity != null) velocity.recycle();
+        cancelActiveReads();
         cancelSides();
-        loader.shutdownNow();
+        if (closingVideoFrame != null) { closingVideoFrame.recycle(); closingVideoFrame = null; }
+        previews.evictAll();
+        fullPreviews.evictAll();
+        if (loader != null) loader.shutdownNow();
         decoder.shutdownNow();
         super.onDestroy();
     }

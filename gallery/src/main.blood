@@ -129,10 +129,23 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
         .EditorEvent(body) => {
             if s.viewer_panel != "editor" { return }
             let e = std.json.decode<GridEvent>(body) catch { _ => return }
-            if e.kind == "saved" || e.kind == "failed" || e.kind == "cancel" { s.viewer_panel = "" }
+            if e.kind == "saved" || e.kind == "failed" || e.kind == "cancel" {
+                s.viewer_panel = ""
+                s.edit_saving = false
+                s.edit_progress = -1
+            }
             if e.kind == "ready" { s.edit_ready = true }
             if e.kind == "range" { s.edit_range = e.count != 0 }
             if e.kind == "look" && e.count >= 0 && e.count < 20 { s.edit_look = e.count.to_i32() }
+            if e.kind == "saving" {
+                s.edit_saving = true
+                let p = e.count.to_i32()
+                s.edit_progress = if p < 0 { -1 } else if p > 100 { 100 } else { p }
+            }
+            if e.kind == "save_done" {
+                s.edit_saving = false
+                s.edit_progress = -1
+            }
         }
         .ViewerAction(action) => {
             if action == "edit" && !s.media.trash {
@@ -143,14 +156,26 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.edit_crop = false
                 s.edit_range = false
                 s.edit_ready = false
+                s.edit_saving = false
+                s.edit_progress = -1
                 return
             }
             if s.viewer_panel == "editor" {
-                if action == "cancel" { s.viewer_panel = "" }
+                if action == "cancel" {
+                    s.viewer_panel = ""
+                    s.edit_saving = false
+                    s.edit_progress = -1
+                }
                 else if action == "rotate" { s.edit_turns = (s.edit_turns+1)%4 }
                 else if action == "crop" { s.edit_crop = !s.edit_crop }
                 else if action == "auto" { s.edit_auto = !s.edit_auto }
                 else if action == "save_copy" && s.can_export() {
+                    s.viewer_action = move action
+                    s.viewer_seq += 1
+                }
+                else if action == "stop_save" {
+                    s.edit_saving = false
+                    s.edit_progress = -1
                     s.viewer_action = move action
                     s.viewer_seq += 1
                 }
@@ -555,6 +580,14 @@ test "photo tools and movie editor only save actual changes" {
     t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"range\",\"count\":1}")
     t.tap("viewer/editor/bar/save")
     assert t.prop("viewer/bridge","seq") == "2"
+    assert !t.has("viewer/editor/saving_overlay")
+    t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"saving\",\"count\":-1}")
+    assert t.has("viewer/editor/saving_overlay/dialog/body/spin_wrap/spinner")
+    t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"saving\",\"count\":42}")
+    assert t.text("viewer/editor/saving_overlay/dialog/body/progress_row/percent") == "42%"
+    t.tap("viewer/editor/saving_overlay/dialog/stop")
+    assert t.prop("viewer/bridge","action") == "stop_save"
+    assert !t.has("viewer/editor/saving_overlay")
     t.tap("viewer/editor/bar/cancel")
     assert t.has("viewer/footer")
 }
