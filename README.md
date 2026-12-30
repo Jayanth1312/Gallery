@@ -2,6 +2,10 @@
 
 # Gallery
 
+**[Download Gallery v0.1.0 APK](https://github.com/Jayanth1312/Gallery/releases/download/v0.1.0/Gallery-v0.1.0-arm64-v8a.apk)** · [Public alpha release notes](https://github.com/Jayanth1312/Gallery/releases/tag/v0.1.0)
+
+Android 10+ · ARM64
+
 **A fast, Blood-first Android gallery app built for smooth scrolling and low memory overhead.**
 
 <p>
