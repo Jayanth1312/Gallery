@@ -161,13 +161,16 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             on(mut s,.MonthStep(event.count.to_i32()),mut cmds)
         }
         .GridCommand(action) => {
+            if action == "select" && !s.can_select() { return }
             s.menu = .None
             s.grid_command = move action
             s.command_seq += 1
         }
         .GridChanged(body) => {
             let ev = std.json.decode<GridEvent>(body) catch { _ => return }
-            if ev.kind == "selection" {
+            if ev.kind == "photo_selection" {
+                s.photo_selection = ev.count == 1
+            } else if ev.kind == "selection" {
                 s.selecting = ev.count >= 0
                 s.selected_count = ev.count
                 s.system_prompt = ev.system_prompt
@@ -184,18 +187,6 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
                 s.oldest = false
                 s.item_count = 0
                 s.loading = true
-            } else if ev.kind == "restore_page" {
-                if !s.in_folder() {
-                    let next = tab_from_index(ev.page)
-                    s.tab = next
-                    if next is .Photos {
-                        s.filters = s.photos_filters
-                        s.oldest = s.photos_oldest
-                    } else {
-                        s.filters = FILTER_ALL
-                        s.oldest = false
-                    }
-                }
             } else if ev.kind == "count" {
                 s.item_count = ev.count
                 s.loading = ev.loading
@@ -391,6 +382,26 @@ test "adjust sends a renamed file only on Done" {
     assert t.prop("viewer/bridge","seq") == "0"
     t.tap("viewer/calendar/bar/done")
     assert t.prop("viewer/bridge","action") == "date/24323/19/446/New photo.jpg"
+}
+
+test "Photos zoom hides only Select and restores it when zooming in" {
+    let t = open_gallery()
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"photo_selection\",\"count\":0}")
+    t.tap("root/gallery/photos/header/more")
+    assert !t.has("root/gallery/photos/menu_panel/select")
+    assert t.has("root/gallery/photos/menu_panel/settings")
+    t.tap("root/gallery/photos/menu_scrim")
+    t.tap("root/gallery/photos/tabs/Folders")
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"open_folder\",\"folder\":\"primary:DCIM/Camera/\"}")
+    t.tap("root/gallery/photos/header/more")
+    assert t.has("root/gallery/photos/menu_panel/select")
+    t.tap("root/gallery/photos/menu_scrim")
+    t.tap("root/gallery/photos/header/back")
+    t.tap("root/gallery/photos/tabs/Photos")
+    t.tap("root/gallery/photos/header/more")
+    assert !t.has("root/gallery/photos/menu_panel/select")
+    t.view_event("root/gallery/photos/timeline","onGalleryState","{\"kind\":\"photo_selection\",\"count\":1}")
+    assert t.has("root/gallery/photos/menu_panel/select")
 }
 
 test "selection replaces navigation and routes actions and back" {

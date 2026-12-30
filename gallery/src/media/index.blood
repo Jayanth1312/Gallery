@@ -152,16 +152,18 @@ pub fn gallery_index(data: [i64], mut order: [i32], mut totals: [i64], mask: i32
 // Positive row offsets allow random access without building any offscreen views.
 @export("gallery_offsets")
 pub fn gallery_offsets(days: [i32], mut offsets: [i32], columns: i32, headers: i32) -> u32 {
-    if columns <= 0 || offsets.len < 2 * days.len + 1 { return 0 }
+    if columns <= 0 || offsets.len == 0 { return 0 }
     let rows: u64 = 0
     let remaining: i32 = 0
     for i in 0..days.len {
         if headers != 0 && (i == 0 || days[i] != days[i - 1]) {
+            if rows + 1 >= offsets.len { return 0 }
             offsets[rows] = ~i.to_i32()
             rows += 1
             remaining = 0
         }
         if remaining == 0 {
+            if rows + 1 >= offsets.len { return 0 }
             offsets[rows] = i.to_i32()
             rows += 1
             remaining = columns

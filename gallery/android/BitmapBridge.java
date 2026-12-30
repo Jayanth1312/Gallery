@@ -26,7 +26,9 @@ final class BitmapBridge {
     private final ThreadPoolExecutor pool;
     private final ThreadPoolExecutor writer;
     private final Map<String,Job> jobs = new HashMap<>();
-    private final Set<String> near = new HashSet<>();
+    final boolean constrained;
+    private int viewport;
+    private boolean flinging;
     private int[] order = new int[0];
     private long diskBytes = -1;
     private volatile boolean closed;
@@ -46,6 +48,7 @@ final class BitmapBridge {
         tileSide = p[2];
         coverSide = p[3];
         ahead = p[4];
+        constrained = ahead<=4;
         diskLimit = (long)p[5] << 20;
         pool = new ThreadPoolExecutor(p[1],p[1],10,TimeUnit.SECONDS,new PriorityBlockingQueue<>());
         pool.allowCoreThreadTimeOut(true);
@@ -60,14 +63,34 @@ final class BitmapBridge {
         // Defer the directory scan until the first cache miss writes a file.
     }
 
+    Bitmap cached(Item item) { return memory.get(item.key); }
+
+    // Zoom is speculative. Don't prune the visible list's outstanding reads.
+    void warmZoom(List<Row> lines, MediaStoreBridge grid) {
+        if (closed) return;
+        for (Row line:lines) {
+            for (Item item:line.items) {
+                if (memory.get(item.key)!=null) continue;
+                Job job = jobs.get(item.key);
+                if (job==null) {
+                    job = new Job(item);
+                    jobs.put(item.key,job);
+                    schedule(job,1);
+                }
+                job.zoomGrid = grid;
+            }
+        }
+    }
+
     void bind(Tile tile, Item item) {
         Bitmap cached = memory.get(item.key);
         if (cached == null) tile.pending(); else tile.display(cached);
         if (cached == null && !closed) {
             Job job = jobs.computeIfAbsent(item.key,k -> new Job(item));
             job.targets.add(tile);
-            if (!job.scheduled) schedule(job, 0);
-            else if (job.rank > 0 && pool.remove(job)) schedule(job, 0);
+            // Let the newest tile jump ahead of the previous viewport's backlog.
+            int priority = item.index==0 && !item.cover ? -1 : 0;
+            if (!job.scheduled || job.rank>priority && pool.remove(job)) schedule(job,priority);
         }
     }
 
@@ -83,26 +106,37 @@ final class BitmapBridge {
         pool.execute(job);
     }
 
+    void fling(boolean active) {
+        flinging=active;
+    }
+
     void prefetch(List<Row> rows,int first,int count,boolean forward) {
         if (closed) return;
-        near.clear();
-        if (order.length != count + ahead) order = new int[count + ahead];
+        int extra=flinging && constrained ? 0 : ahead;
+        if (order.length != count + extra) order = new int[count + extra];
         int used = MediaPlan.previews(order, first, count, rows.size(), forward);
-        for (int i=0;i<used;i++) for (Item item : rows.get(order[i]).items) near.add(item.key);
-        // Drop stale queued reads before scheduling the new viewport.
+        viewport++;
+        // Stamp outstanding reads in a single pass, without rebuilding a set of keys.
+        for (int i=0;i<used;i++) {
+            List<Item> items=rows.get(order[i]).items;
+            for (int j=0;j<items.size();j++) {
+                Item item=items.get(j);
+                Job job=jobs.get(item.key);
+                if (job==null) {
+                    if (memory.get(item.key)!=null) continue;
+                    job=new Job(item);
+                    jobs.put(item.key,job);
+                    schedule(job, i < count ? 0 : i-count+1);
+                }
+                job.viewport=viewport;
+            }
+        }
         Iterator<Job> iterator = jobs.values().iterator();
         while (iterator.hasNext()) {
             Job job = iterator.next();
-            if (!near.contains(job.item.key)) {
+            if (job.viewport!=viewport) {
                 iterator.remove();
                 if (!pool.remove(job)) job.cancel.cancel();
-            }
-        }
-        for (int i=0;i<used;i++) for (Item item : rows.get(order[i]).items) {
-            if (memory.get(item.key)==null && !jobs.containsKey(item.key)) {
-                Job job = new Job(item);
-                jobs.put(item.key,job);
-                schedule(job, i < count ? 0 : i-count+1);
             }
         }
     }
@@ -124,31 +158,34 @@ final class BitmapBridge {
     private final class Job implements Runnable, Comparable<Job> {
         final CancellationSignal cancel = new CancellationSignal();
         final int version = epoch;
-        int rank;
+        int rank, viewport;
         public int compareTo(Job other) { return Integer.compare(rank,other.rank); }
         final Item item;
         final Set<Tile> targets = new HashSet<>();
-        boolean scheduled, retried;
+        MediaStoreBridge zoomGrid;
+        boolean scheduled;
+        int retries;
         Job(Item item) { this.item=item; }
         public void run() {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            Bitmap bitmap = read(item, cancel, version);
+            Bitmap bitmap = read(this);
             if (cancel.isCanceled()) return;
             main.post(() -> {
                 if (closed || jobs.get(item.key) != this) return;
                 // A freshly published file can precede a usable thumbnail.
-                // Retry visible tiles once, without sleeping a decoder thread.
-                if (bitmap == null && !retried && !targets.isEmpty()) {
-                    retried = true;
+                // Retry only visible tiles without sleeping a decoder thread.
+                if (bitmap == null && retries<2 && !targets.isEmpty()) {
+                    int delay = retries++==0 ? 60 : 180;
                     main.postDelayed(() -> {
                         if (closed || jobs.get(item.key) != this) return;
                         if (targets.isEmpty()) jobs.remove(item.key);
-                        else schedule(this, 0);
-                    }, 180);
+                        else schedule(this, rank);
+                    }, delay);
                     return;
                 }
                 jobs.remove(item.key);
                 if (bitmap != null) memory.put(item.key,bitmap);
+                if (zoomGrid!=null && bitmap!=null) zoomGrid.postInvalidateOnAnimation();
                 for (Tile tile : targets) {
                     if (tile.current != null && tile.current.key.equals(item.key)) tile.display(bitmap);
                 }
@@ -156,7 +193,9 @@ final class BitmapBridge {
         }
     }
 
-    private Bitmap read(Item item, CancellationSignal cancel, int version) {
+    private Bitmap read(Job job) {
+        Item item=job.item;
+        CancellationSignal cancel=job.cancel;
         if (cancel.isCanceled()) return null;
         int side = item.cover ? coverSide : tileSide;
         File file = new File(directory,item.key.replace('/','_').replace(':','_')+"_"+side+".jpg");
@@ -167,6 +206,7 @@ final class BitmapBridge {
                 Bitmap cached = BitmapFactory.decodeFile(file.getPath(), options);
                 if (cached != null) return cached;
             }
+            if (cancel.isCanceled()) return null;
             Bitmap source = resolver.loadThumbnail(item.uri,new Size(side,side),cancel);
             if (cancel.isCanceled()) return null;
             int w = source.getWidth(), h = source.getHeight();
@@ -174,7 +214,9 @@ final class BitmapBridge {
             Bitmap square = Bitmap.createBitmap(side,side,Bitmap.Config.RGB_565);
             new Canvas(square).drawBitmap(source,new Rect((w-edge)/2,(h-edge)/2,(w-edge)/2+edge,(h-edge)/2+edge),
                 new Rect(0,0,side,side),new Paint(Paint.FILTER_BITMAP_FLAG));
-            if (!closed && !cancel.isCanceled()) writer.execute(new Save(file,square,version));
+            // On slow devices keep speculative results in memory without JPEG writes.
+            if (!closed && !cancel.isCanceled() && (!constrained || job.rank<=0))
+                writer.execute(new Save(file,square,job.version));
             return square;
         } catch (Exception unavailable) { return null; }
     }
@@ -233,7 +275,6 @@ final class BitmapBridge {
         pool.getQueue().clear();
         for (Job job : jobs.values()) job.cancel.cancel();
         jobs.clear();
-        near.clear();
     }
 
     void clear() {

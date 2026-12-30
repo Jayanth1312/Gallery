@@ -89,7 +89,8 @@ final class TimelineScroll {
                 int row = Math.min(list.getCount()-1, (int)position);
                 if (row >= 0) {
                     View visible = list.getChildAt(row-list.getFirstVisiblePosition());
-                    int height = visible == null ? Math.max(1, list.getWidth()/MediaStoreBridge.COLUMNS)
+                    MediaIndex data = list.media();
+                    int height = visible == null ? Math.max(1, list.getWidth()/(data==null ? MediaStoreBridge.COLUMNS : data.columns))
                         : visible.getHeight();
                     int top = Math.round(fraction*list.getHeight() - (position-row)*height);
                     list.setSelectionFromTop(row, fraction == 1 ? 0 : top);

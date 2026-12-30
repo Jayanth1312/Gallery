@@ -35,8 +35,7 @@ Update-GalleryHost ./java/Renderer.java 'case "ExpoVideo": return new Film(n);' 
                 MediaStoreBridge grid = context instanceof VideoBridge ? ((VideoBridge)context).openAlbum() : ((MainActivity)context).gallery;
                 grid.listener = (kind, page, folder, count, loading) ->
                     send(n, "topGalleryState", "kind", kind, "page", page, "folder", folder, "count", count, "loading", loading, "system_prompt", grid.systemPrompt);
-                if (context instanceof MainActivity) grid.notifyInitialState();
-                else grid.announceAlbum();
+                if (!(context instanceof MainActivity)) grid.announceAlbum();
                 return grid;
             case "ExpoVideo": return new Film(n);'
 Update-GalleryHost ./java/Renderer.java '((Film)v).load(str(n,"player"));' '((Film)v).load(str(n,"player"));

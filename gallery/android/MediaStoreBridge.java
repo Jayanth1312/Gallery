@@ -35,6 +35,7 @@ import android.content.SharedPreferences;
 final class MediaStoreBridge extends ListView {
     static final int ACCESS = 8251, VIEWER = 8252;
     static final int COLUMNS = 5, FOLDER_COLUMNS = 2;
+    static final int PHOTOS_TIMELINE = 32;
 
     interface StateListener {
         void onState(String kind, int page, String folder, int count, boolean loading);
@@ -119,8 +120,7 @@ final class MediaStoreBridge extends ListView {
         scanner.execute(() -> {
             try {
                 MediaIndex.Scan cards = new MediaIndex.Scan(true,false);
-                if ((access & 5)!=0) read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,false,cards,signal,false,null,null);
-                if ((access & 6)!=0) read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true,cards,signal,false,null,null);
+                readCollections(access,cards,signal,false,null,null);
                 signal.throwIfCanceled();
                 FolderLookup grouped = FolderLookup.build(library,cards,access);
                 MediaIndex overview = new MediaIndex(cards,0,false,(access & 3)==3 ? null :
@@ -147,14 +147,16 @@ final class MediaStoreBridge extends ListView {
     private final MediaChanges pending = new MediaChanges();
     private final MediaChanges unpublished = new MediaChanges();
     private boolean scheduled, scanning, stopped;
+    private static final int[] PUBLISH_DELAYS = {60, 160, 400, 1000};
+    private int retryAttempt;
     private long retryAt;
     private final Runnable retryMissing = () -> {
         if (!stopped && !scanning && !pending.pending() && unpublished.pending())
-            refresh(true, false, unpublished.take(SystemClock.uptimeMillis()), true);
+            refresh(true, false, unpublished.take(SystemClock.uptimeMillis()), retryAttempt);
     };
     private final Runnable reload = () -> {
         scheduled = false;
-        if (!stopped && !scanning && pending.pending()) refresh(true, false, pending.take(SystemClock.uptimeMillis()), false);
+        if (!stopped && !scanning && pending.pending()) refresh(true, false, pending.take(SystemClock.uptimeMillis()), 0);
     };
     private final ContentObserver changes = new ContentObserver(new android.os.Handler(android.os.Looper.getMainLooper())) {
         @Override public void onChange(boolean selfChange) { changed(null); }
@@ -166,19 +168,29 @@ final class MediaStoreBridge extends ListView {
         }
     };
 
-    private void changed(Uri uri) {
-        if (closed || !initialized) return;
+    private static final Uri PRIMARY_IMAGES = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+    private static final Uri PRIMARY_VIDEOS = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+
+    static long changedId(Uri uri) {
         long id = 0;
         if (uri != null) {
             String value = uri.toString();
-            boolean video = value.startsWith(MediaStore.Video.Media.EXTERNAL_CONTENT_URI + "/");
-            if (video || value.startsWith(MediaStore.Images.Media.EXTERNAL_CONTENT_URI + "/")) {
+            boolean video = value.startsWith(MediaStore.Video.Media.EXTERNAL_CONTENT_URI + "/")
+                || value.startsWith(PRIMARY_VIDEOS + "/");
+            if (video || value.startsWith(MediaStore.Images.Media.EXTERNAL_CONTENT_URI + "/")
+                    || value.startsWith(PRIMARY_IMAGES + "/")) {
                 try {
                     long row = ContentUris.parseId(uri);
                     if (row > 0) id = video ? -row : row;
                 } catch (IllegalArgumentException ignored) { /* collection change */ }
             }
         }
+        return id;
+    }
+
+    private void changed(Uri uri) {
+        if (closed || !initialized) return;
+        long id = changedId(uri);
         if (!pending.pending()) invalidateLibrary();
         pending.add(id, SystemClock.uptimeMillis());
         scheduleChanges();
@@ -209,7 +221,7 @@ final class MediaStoreBridge extends ListView {
         // consume the IDs collected while hidden without waiting for a timer.
         if (!stopped) return;
         stopped = false;
-        if (pending.pending()) refresh(false, false, pending.take(SystemClock.uptimeMillis()), false);
+        if (pending.pending()) refresh(false, false, pending.take(SystemClock.uptimeMillis()), 0);
         else refresh();
     }
 
@@ -233,6 +245,7 @@ final class MediaStoreBridge extends ListView {
     private int headerHeight, footerHeight = 192;
     private final Row spacer = new Row("", false);
     private int previousFirst = -1, previousCount;
+    private boolean scrollForward=true;
     private final TimelineScroll timelineScroll = new TimelineScroll(this);
 
     private final GridSelection selection = new GridSelection(this);
@@ -291,6 +304,7 @@ final class MediaStoreBridge extends ListView {
             settings();
         } else if ("cancel".equals(action)) selection.reset();
         else if ("select".equals(action)) {
+            if (!canSelect()) return;
             if (media()!=null) selection.begin(media());
             else Toast.makeText(activity,"No items to select",Toast.LENGTH_SHORT).show();
         } else if ("all".equals(action) && page==2 && selection.active()) {
@@ -307,7 +321,295 @@ final class MediaStoreBridge extends ListView {
 
     void finishSelection() { selection.reset(); }
 
+    // Activity lifetime only. Keep the Photos setting while browsing other tabs.
+    private static final int[] LEVELS = {3, 4, COLUMNS, 7, 10, 14, 20, 30};
+    private int photoLevel = 2;
+
+    // Four columns bridges the close and default layouts during animation.
+    static int settledLevel(float target) {
+        return target<1 ? 0 : Math.max(2,Math.round(target));
+    }
+
+    static boolean selectableColumns(int columns) {
+        return columns==3 || columns==COLUMNS;
+    }
+
+    private boolean canSelect() {
+        return page!=0 || (zoom==null && selectableColumns(LEVELS[photoLevel]));
+    }
+
+    private PhotoZoom zoom;
+    private boolean zoomTouch;
+    private PhotoZoom bindingZoom;
+
+    // Keep the real ListView and its thumbnail bindings intact until the snap ends.
+    private final class PhotoZoom {
+        final MediaIndex source = media();
+        final int width = getWidth(), height = getHeight();
+        final int anchor, dateHeight;
+        final float focusX, focusY, fraction, span;
+        final Layout[] layouts = new Layout[LEVELS.length];
+        final android.util.SparseArray<Bitmap> visible = new android.util.SparseArray<>();
+        final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
+        final RectF box = new RectF();
+        final android.animation.ValueAnimator snap = new android.animation.ValueAnimator();
+        float position = photoLevel, target = photoLevel;
+        long lastFrame;
+        int warmed = -1;
+        final Paint video = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        PhotoZoom(MotionEvent e) {
+            focusX = (e.getX(0)+e.getX(1))/2;
+            focusY = (e.getY(0)+e.getY(1))/2;
+            span = distance(e);
+            int best = Integer.MAX_VALUE, index = 0, top = 0, size = 1;
+            int label = 0;
+            for (int i=0;i<getChildCount();i++) {
+                View child = getChildAt(i);
+                int row = getFirstVisiblePosition()+i;
+                if (row<source.first || row>=source.size()-1) continue;
+                if (child instanceof TextView) { label = child.getHeight(); continue; }
+                if (!(child instanceof LinearLayout)) continue;
+                LinearLayout strip = (LinearLayout)child;
+                for (int j=0;j<strip.getChildCount();j++) {
+                    Tile tile = (Tile)strip.getChildAt(j);
+                    if (tile.current==null) continue;
+                    if (tile.bitmap!=null) visible.put(tile.current.index,tile.bitmap);
+                    int d = (int)Math.hypot(tile.getLeft()+tile.getWidth()/2f-focusX,
+                        child.getTop()+child.getHeight()/2f-focusY);
+                    if (d>=best) continue;
+                    best = d;
+                    index = tile.current.index;
+                    top = child.getTop();
+                    size = Math.max(1,child.getHeight());
+                }
+            }
+            anchor = index;
+            video.setTextSize(dp(11));
+            video.setTypeface(Typeface.DEFAULT_BOLD);
+            fraction = (focusY-top)/size;
+            if (label==0) {
+                TextView sample = new TextView(activity);
+                sample.setTextSize(16);
+                sample.setText("1 Jan");
+                sample.setPadding(0,dp(9),0,dp(7));
+                sample.measure(0,0);
+                label = sample.getMeasuredHeight();
+            }
+            dateHeight = label;
+        }
+
+        float distance(MotionEvent e) {
+            return Math.max(dp(12),(float)Math.hypot(e.getX(0)-e.getX(1),e.getY(0)-e.getY(1)));
+        }
+
+        void move(MotionEvent e) {
+            float columns = LEVELS[photoLevel]*span/distance(e);
+            target = zoomPosition(columns);
+            postInvalidateOnAnimation();
+        }
+
+        void release(boolean cancel) {
+            int level = cancel ? photoLevel : settledLevel(target);
+            snap.setFloatValues(position,level);
+            snap.setDuration(Math.min(320,150+(int)(Math.abs(position-level)*100)));
+            snap.setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f));
+            snap.addUpdateListener(a -> {
+                if (zoom!=this) return;
+                position = (float)a.getAnimatedValue();
+                if (a.getAnimatedFraction()>=1) commit(level);
+                invalidate();
+            });
+            snap.start();
+        }
+
+        void commit(int level) {
+            zoom = null;
+            if (source!=rows || page!=0) return;
+            if (level==photoLevel) {
+                previews.prefetch(source,getFirstVisiblePosition(),getChildCount(),true);
+                return;
+            }
+            Layout next = layout(level);
+            bindingZoom = this;
+            photoLevel = level;
+            emit("photo_selection",0,"",canSelect() ? 1 : 0,false);
+            rows = next.index;
+            restored = true;
+            previousFirst = -1;
+            adapter.notifyDataSetChanged();
+            setSelectionFromTop(next.row,Math.round(next.top));
+        }
+
+        Layout layout(int level) {
+            if (layouts[level]==null) layouts[level] = new Layout(source.withColumns(LEVELS[level]));
+            return layouts[level];
+        }
+
+        final class Layout {
+            final MediaIndex index;
+            final int row, side;
+            final float top, drawY, x;
+            final ArrayList<Row> lines = new ArrayList<>();
+
+            Layout(MediaIndex data) {
+                index = data;
+                row = data.rowFor(anchor);
+                side = Math.max(1,width/data.columns);
+                x = (anchor-data.start(row-data.first)+0.5f)*width/data.columns;
+                float y = focusY-fraction*side;
+                int from = row;
+                float start = y;
+                while (from>data.first && start>-height) start -= lineHeight(--from);
+                // Match ListView's edge constraints, including libraries shorter than a screen.
+                float end = y;
+                int to = row;
+                while (to<data.size()-1 && end<height*2) end += lineHeight(to++);
+                float shift = zoomEdgeShift(start,end,from==data.first,headerHeight,height-footerHeight);
+                top = y+shift;
+                float lineY = start+shift;
+                for (int i=from;i<to && lineY<height*1.35f;i++) {
+                    lineY += lineHeight(i);
+                    if (lineY>=-height*0.35f) lines.add(data.get(i));
+                    else start += lineHeight(i);
+                }
+                drawY = start+shift;
+            }
+
+            int lineHeight(int r) { return index.offsets[r-index.first]<0 ? dateHeight : side; }
+
+            void draw(Canvas c,float cell,float center,float anchorY) {
+                float scale = cell/side;
+                float left = Math.max(Math.min(0,width-width*scale),
+                    Math.min(Math.max(0,width-width*scale),center-x*scale));
+                float y = anchorY+(drawY-top)*scale;
+                float step = width*scale/index.columns;
+                float bottom = -dp(30);
+                for (int i=0;i<lines.size() && y<height;i++) {
+                    Row line = lines.get(i);
+                    if (line.text!=null) {
+                        paint.setColor(dark ? 0xfff3f4f6 : 0xff17191b);
+                        paint.setTextSize(16*getResources().getDisplayMetrics().scaledDensity*scale);
+                        c.drawText(line.text,dp(16),y+dateHeight*0.69f*scale,paint);
+                        y += dateHeight*scale;
+                        continue;
+                    }
+                    if (y+cell>0) {
+                        for (int j=0;j<line.items.size();j++) {
+                            float l = left+j*step;
+                            if (l>=width || l+step<=0) continue;
+                            Item item = line.items.get(j);
+                            Bitmap image = visible.get(item.index);
+                            if (image==null) image = previews.cached(item);
+                            box.set(l,y,l+step-1,y+cell-1);
+                            paint.setColor(image!=null ? Color.WHITE : dark ? 0xff212326 : 0xffe1e4e8);
+                            if (image!=null) c.drawBitmap(image,null,box,paint);
+                            else c.drawRect(box,paint);
+                            if (item.video && step>=dp(50)) {
+                                float x = l+dp(4), base = y+cell-dp(5);
+                                video.setColor(0x96000000);
+                                c.drawRoundRect(x,base-dp(17),x+video.measureText(item.duration)+dp(21),
+                                    base,dp(4),dp(4),video);
+                                video.setColor(Color.WHITE);
+                                c.drawText("\u25b6",x+dp(4),base-dp(4),video);
+                                c.drawText(item.duration,x+dp(17),base-dp(4),video);
+                            }
+                        }
+                        if (line.period!=null && y>=bottom) {
+                            drawPeriod(c,line.period,y+dp(3),1);
+                            bottom = y+dp(25);
+                        }
+                    }
+                    y += cell;
+                }
+            }
+        }
+
+        void draw(Canvas c) {
+            if (!snap.isStarted()) {
+                long now = SystemClock.uptimeMillis();
+                float dt = lastFrame==0 ? 16 : Math.min(40,now-lastFrame);
+                lastFrame = now;
+                position += (target-position)*(1-(float)Math.exp(-dt/32));
+                if (Math.abs(target-position)<0.001f) position = target;
+                else postInvalidateOnAnimation();
+            }
+            int lo = (int)position, hi = (int)Math.ceil(position);
+            Layout a = layout(lo), b = layout(hi);
+            if (warmed!=hi && hi!=photoLevel) {
+                warmed = hi;
+                previews.warmZoom(b.lines,MediaStoreBridge.this);
+            }
+            float t = position-lo;
+            float cell = a.side+(b.side-a.side)*t;
+            float center = a.x+(b.x-a.x)*t;
+            float y = a.top+(b.top-a.top)*t;
+            // Both grids share the same moving anchor. Fade only near the wrap
+            // so most of the pinch shows a single, sharp set of thumbnails.
+            float blend = Math.max(0,Math.min(1,(t-0.28f)/0.44f));
+            blend *= blend*(3-2*blend);
+            if (blend<1) a.draw(c,cell,center,y);
+            if (blend>0) {
+                if (blend<1) {
+                    c.saveLayerAlpha(0,0,width,height,Math.round(255*blend));
+                    c.drawColor(dark ? Color.BLACK : Color.WHITE);
+                }
+                b.draw(c,cell,center,y);
+                if (blend<1) c.restore();
+            }
+        }
+    }
+
+    static float zoomEdgeShift(float start,float end,boolean first,float header,float bottom) {
+        float shift = Math.max(0,bottom-end);
+        return first ? Math.min(shift,header-start) : shift;
+    }
+
+    static float zoomPosition(float columns) {
+        for (int i=1;i<LEVELS.length;i++) {
+            if (columns<=LEVELS[i])
+                return i-1+Math.max(0,(columns-LEVELS[i-1])/(LEVELS[i]-LEVELS[i-1]));
+        }
+        return LEVELS.length-1;
+    }
+
+    private void stopZoom() {
+        PhotoZoom old = zoom;
+        zoom = bindingZoom = null;
+        if (old!=null) old.snap.cancel();
+        if (zoomTouch) requestDisallowInterceptTouchEvent(false);
+        zoomTouch = false;
+    }
+
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action==MotionEvent.ACTION_DOWN) zoomTouch = false;
+        if (action==MotionEvent.ACTION_DOWN && zoom!=null) {
+            if (zoom.snap.isStarted()) zoom.snap.end();
+            else stopZoom();
+        }
+        if (!zoomTouch && action==MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount()==2
+                && page==0 && media()!=null && !selection.active() && getChildCount()>0) {
+            selection.stop();
+            timelineScroll.reset();
+            cancelListTouch(event);
+            requestDisallowInterceptTouchEvent(true);
+            zoom = new PhotoZoom(event);
+            zoomTouch = true;
+        }
+        if (zoomTouch) {
+            if (action==MotionEvent.ACTION_MOVE && event.getPointerCount()==2 && zoom!=null && !zoom.snap.isStarted())
+                zoom.move(event);
+            boolean end = action==MotionEvent.ACTION_CANCEL || action==MotionEvent.ACTION_UP;
+            if (end || (action==MotionEvent.ACTION_POINTER_UP && event.getPointerCount()==2)) {
+                if (zoom!=null && !zoom.snap.isStarted()) zoom.release(action==MotionEvent.ACTION_CANCEL);
+                if (end) {
+                    zoomTouch = false;
+                    requestDisallowInterceptTouchEvent(false);
+                }
+            }
+            return true;
+        }
         if (selection.active() && media()!=null) {
             if (selection.touch(event,media())) return true;
         } else {
@@ -315,7 +617,7 @@ final class MediaStoreBridge extends ListView {
                 selection.stop();
                 return true;
             }
-            if (media()!=null && selection.touch(event,media())) return true;
+            if (canSelect() && media()!=null && selection.touch(event,media())) return true;
         }
         return super.dispatchTouchEvent(event);
     }
@@ -331,12 +633,14 @@ final class MediaStoreBridge extends ListView {
         super(activity);
         this.activity = activity;
         resolver = activity.getContentResolver();
-        favourites = new Favourites(activity);
+        favourites = new Favourites(activity.getSharedPreferences("gallery-stars",0),true);
         MediaStoreBridge parent = activity instanceof VideoBridge ? ((VideoBridge)activity).grid() : null;
         previews = new BitmapBridge(activity,parent==null ? null : parent.previews);
         resolver.registerContentObserver(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, changes);
         resolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, changes);
-        page = activity.getPreferences(0).getInt("page", 0);
+        resolver.registerContentObserver(PRIMARY_IMAGES, true, changes);
+        resolver.registerContentObserver(PRIMARY_VIDEOS, true, changes);
+        if (!(activity instanceof VideoBridge)) scanner.execute(() -> discardLegacyPositions(activity.getPreferences(0)));
         if (activity instanceof VideoBridge) dark=isSystemDark();
         else applyTheme(isSystemDark());
         setDivider(null);
@@ -347,15 +651,19 @@ final class MediaStoreBridge extends ListView {
         setOnScrollListener(new OnScrollListener() {
             public void onScrollStateChanged(AbsListView list, int state) {
                 timelineScroll.scrolling(state != SCROLL_STATE_IDLE);
+                previews.fling(state==SCROLL_STATE_FLING);
+                if (state==SCROLL_STATE_IDLE && previews.constrained && previousFirst>=0 &&
+                        previousCount>0 && previousFirst+previousCount<=rows.size())
+                    previews.prefetch(rows,previousFirst,previousCount,scrollForward);
                 if (state == SCROLL_STATE_IDLE) savePosition();
             }
             public void onScroll(AbsListView list, int first, int count, int total) {
                 if (count == 0 || total != rows.size()) return;
                 if (first == previousFirst && count == previousCount) return;
                 previousCount = count;
-                boolean forward = first >= previousFirst;
+                scrollForward = first >= previousFirst;
                 previousFirst = first;
-                previews.prefetch(rows, first, count, forward);
+                previews.prefetch(rows, first, count, scrollForward);
             }
         });
         if (activity instanceof VideoBridge) return;
@@ -399,8 +707,19 @@ final class MediaStoreBridge extends ListView {
         if (path != null && path.contains(":")) emit("open_folder",1,path,0,true);
     }
 
-    void notifyInitialState() {
-        if (page != 0) emit("restore_page", page, "", 0, true);
+    // Owned by this grid only. Never pass these anchors into saved activity state.
+    private final android.os.Bundle positions = new android.os.Bundle();
+
+    private static void discardLegacyPositions(SharedPreferences prefs) {
+        SharedPreferences.Editor cleanup=null;
+        for (String key:prefs.getAll().keySet()) {
+            if (key.equals("page") || key.equals("folder") ||
+                    key.matches("(?:(?:photos/[0-9]+/(?:true|false)/|[1-3]//))?(?:anchor|day|row|offset)")) {
+                if (cleanup==null) cleanup=prefs.edit();
+                cleanup.remove(key);
+            }
+        }
+        if (cleanup!=null) cleanup.apply();
     }
 
     void sync(int nextPage, int nextSort, String nextFolder, boolean nextOldest,
@@ -418,7 +737,10 @@ final class MediaStoreBridge extends ListView {
         boolean themeChanged = dark != nextDark;
         boolean shouldReset = lastResetSeq >= 0 && resetSeq != lastResetSeq;
         boolean shouldScrollTop = lastTopSeq >= 0 && topSeq != lastTopSeq;
-        if (queryChanged || shouldReset || layoutChanged) timelineScroll.reset();
+        if (queryChanged || shouldReset || layoutChanged) {
+            stopZoom();
+            timelineScroll.reset();
+        }
 
         lastResetSeq = resetSeq;
         lastTopSeq = topSeq;
@@ -430,7 +752,6 @@ final class MediaStoreBridge extends ListView {
             }
             savePosition();
             restored = false;
-            activity.getPreferences(0).edit().putInt("page", nextPage >= 2 ? 1 : nextPage).remove("folder").apply();
         }
         initialized = true;
         page = nextPage;
@@ -508,7 +829,6 @@ final class MediaStoreBridge extends ListView {
     }
 
     void savePosition() {
-        if (getChildCount()==0) return;
         if (!restored || getChildCount() == 0 || rows.isEmpty()) return;
         int index = getFirstVisiblePosition();
         if (index < 0 || index >= rows.size() || rows.get(index).message) return;
@@ -521,21 +841,24 @@ final class MediaStoreBridge extends ListView {
             return;
         }
         if (index == 0) {
-            activity.getPreferences(0).edit().remove(pref("anchor")).putInt(pref("row"), 0)
-                .putInt(pref("offset"), getChildAt(0).getTop()).apply();
+            positions.remove(pref("anchor"));
+            positions.putInt(pref("row"),0);
+            positions.putInt(pref("offset"),getChildAt(0).getTop());
             return;
         }
         boolean date = rows.get(index).items.isEmpty();
         int media = date ? index + 1 : index;
         if (media >= rows.size() || rows.get(media).items.isEmpty()) return;
-        activity.getPreferences(0).edit()
-            .putString(pref("anchor"), rows.get(media).items.get(0).uri.toString())
-            .putBoolean(pref("day"), date).putInt(pref("row"), index)
-            .putInt(pref("offset"), getChildAt(0).getTop()).apply();
+        positions.putString(pref("anchor"), rows.get(media).items.get(0).uri.toString());
+        positions.putBoolean(pref("day"), date);
+        positions.putInt(pref("row"), index);
+        positions.putInt(pref("offset"), getChildAt(0).getTop());
     }
 
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        if (changed && zoom!=null) stopZoom();
         super.onLayout(changed, l, t, r, b);
+        bindingZoom = null;
         if (!restored && headerHeight > 0 && rows.size() >= 4) post(this::restorePosition);
     }
 
@@ -547,7 +870,7 @@ final class MediaStoreBridge extends ListView {
             setSelectionFromTop(snapshot.savedRow,snapshot.savedTop);
             return;
         }
-        SharedPreferences state = activity.getPreferences(0);
+        android.os.Bundle state = positions;
         String anchor = state.getString(pref("anchor"), null);
         int index = anchor == null || !(rows instanceof MediaIndex) ? 0 : ((MediaIndex)rows).locate(anchor, state.getBoolean(pref("day"), false), state.getInt(pref("row"), 0));
         int offset = state.getInt(pref("offset"), 0);
@@ -565,12 +888,46 @@ final class MediaStoreBridge extends ListView {
         canvas.clipRect(0, 0, getWidth(), getHeight());
         canvas.save();
         canvas.translate(0, selection.active() ? 0 : timelineScroll.pull);
+        if (zoom!=null && zoom.source==rows && page==0) {
+            zoom.draw(canvas);
+            canvas.restoreToCount(save);
+            return;
+        }
         super.dispatchDraw(canvas);
-        if (media()!=null) selection.draw(canvas,media());
+        MediaIndex data=media();
+        if (data!=null && data.columns>COLUMNS && !selection.active()) drawPeriods(canvas,data);
+        if (data!=null && (selection.active() || (!data.scan.trash && data.unlikedCount<data.count)))
+            selection.draw(canvas,data);
         canvas.restore();
         if (!selection.active() && rows instanceof MediaIndex && !((MediaIndex)rows).scan.cards)
             timelineScroll.draw(canvas, (MediaIndex)rows, page == 0, dark, headerHeight, footerHeight);
         canvas.restoreToCount(save);
+    }
+
+    private final Paint periodPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private void drawPeriod(Canvas canvas,String label,float y,float opacity) {
+        periodPaint.setTextSize(dp(12));
+        periodPaint.setColor(Color.BLACK);
+        periodPaint.setAlpha(Math.round(166*opacity));
+        canvas.drawRoundRect(dp(5),y,dp(21)+periodPaint.measureText(label),y+dp(22),dp(11),dp(11),periodPaint);
+        periodPaint.setColor(Color.WHITE);
+        periodPaint.setAlpha(Math.round(255*opacity));
+        canvas.drawText(label,dp(13),y+dp(15),periodPaint);
+    }
+
+    private void drawPeriods(Canvas canvas, MediaIndex data) {
+        periodPaint.setTextSize(dp(12));
+        float bottom = -dp(30);
+        for (int i=0;i<getChildCount();i++) {
+            int row = getFirstVisiblePosition()+i;
+            if (row<data.first || row>=data.size()-1) continue;
+            String label = data.get(row).period;
+            float y = getChildAt(i).getTop()+dp(3);
+            if (label==null || y<bottom) continue;
+            drawPeriod(canvas,label,y,1);
+            bottom = y+dp(25);
+        }
     }
 
     private boolean granted(String name) {
@@ -635,11 +992,19 @@ final class MediaStoreBridge extends ListView {
     }
 
     static final class Row {
+        String period;
         final List<Folder> folders = new ArrayList<>(FOLDER_COLUMNS);
         final String text;
         final boolean message;
         final List<Item> items = new ArrayList<>(COLUMNS);
         Row(String text, boolean message) { this.text = text; this.message = message; }
+    }
+
+    // The shared scan must still contain every album for Folders and Favourites.
+    static int timelineFlag(String relative) {
+        String path = relative.toLowerCase(Locale.ROOT);
+        return path.startsWith("android/media/com.whatsapp/") || path.startsWith("whatsapp/media/")
+            ? 0 : PHOTOS_TIMELINE;
     }
 
     private static int pathFlags(String directory, String name) {
@@ -657,10 +1022,10 @@ final class MediaStoreBridge extends ListView {
     void refresh() { refresh(false, false); }
 
     private void refresh(boolean reuse, boolean navigation) {
-        refresh(reuse, navigation, null, false);
+        refresh(reuse, navigation, null, 0);
     }
 
-    private void refresh(boolean reuse, boolean navigation, long[] changes, boolean retry) {
+    private void refresh(boolean reuse, boolean navigation, long[] changes, int attempt) {
         if (closed || !initialized) return;
         cancelWarmup();
         // Only explicit navigation, lifecycle and filter requests supersede work.
@@ -696,14 +1061,15 @@ final class MediaStoreBridge extends ListView {
         final boolean trash = page == 2, cards = page == 1 && !inFolder();
         if (cards && Build.VERSION.SDK_INT>=30) updateBinCount(images || partial,videos || partial);
         final String path = inFolder() ? folder : null;
-        final int mask = filterKey();
-        final boolean classify = (mask & (4 | 16)) != 0;
+        final int filters = filterKey();
+        final int mask = filters | (page==0 && path==null ? PHOTOS_TIMELINE : 0);
+        final boolean classify = (mask & (4 | 16 | PHOTOS_TIMELINE)) != 0;
         final boolean ascending = oldest;
         if (trash && Build.VERSION.SDK_INT < 30) {
             show(Collections.singletonList(new Row("Shared Bin requires Android 11 or later.", true)));
             return;
         }
-        final boolean starsChanged = favourites.reload();
+        final boolean starsChanged = favourites.needsReload();
         if (starsChanged) {
             tabs.starsChanged();
             lookup=null;
@@ -738,6 +1104,8 @@ final class MediaStoreBridge extends ListView {
         scanning = true;
         scanner.execute(() -> {
             if (run != generation) return;
+            if (starsChanged) favourites.reload();
+            if (run!=generation) return;
             MediaIndex.Scan scan = starsChanged && existing != null && !existing.cards
                 ? existing.withStars(favourites) : existing;
             if (scan == null && grouped != null) {
@@ -749,12 +1117,11 @@ final class MediaStoreBridge extends ListView {
             if (live && scan != null && changes.length > 0) {
                 MediaIndex.Scan delta = new MediaIndex.Scan(false, existing.classified);
                 try {
-                    if (images || partial) read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, delta, signal, trash, path, changes);
-                    if (videos || partial) read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, delta, signal, trash, path, changes);
+                    readCollections(access,delta,signal,trash,path,changes);
                     if (run != generation) return;
                     scan = scan.patch(changes, delta);
-                    if (!retry && !trash && path == null && delta.size < changes.length)
-                        missing = delta.absent(changes);
+                    if (attempt<PUBLISH_DELAYS.length && !trash && path==null && delta.size<changes.length)
+                        missing = existing.unpublished(changes,delta);
                 } catch (RuntimeException unsupported) {
                     // Some providers reject or ignore compound selection arguments.
                     scan = null;
@@ -767,20 +1134,23 @@ final class MediaStoreBridge extends ListView {
                 scan = new MediaIndex.Scan(cards, classify);
                 scan.trash=trash;
                 try {
-                    if (images || partial) read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, scan, signal, trash, path, null);
-                    if (videos || partial) read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, scan, signal, trash, path, null);
+                    readCollections(access,scan,signal,trash,path,null);
                 } catch (RuntimeException error) { failed = true; }
             }
             if (run != generation) return;
             String message = failed ? "Could not read all media. Tap to refresh." :
                 limited ? "Limited access \u00b7 Manage photos and videos" : null;
-            String empty = failed ? null : mask != 0 ? "No matches. Change the filters or choose All." :
+            String empty = failed ? null : filters != 0 ? "No matches. Change the filters or choose All." :
                 trash ? "No items in Android\u2019s shared bin.\nPrivate bins in other apps may differ." : "No photos or videos yet";
             boolean identical = live && previous != null && previous.scan == scan;
             MediaIndex result = identical ? previous : new MediaIndex(scan, mask, ascending, message, empty, live ? previous : null).sortedFolders(sort);
             boolean unchanged = identical || result.same(previous);
             boolean complete = !failed;
-            final long[] retryIds = missing;
+            // Some providers notify the collection before publishing the row.
+            // Only repeat a whole-library read once, and only if nothing changed.
+            boolean recheckCollection = live && attempt==0 && complete && unchanged
+                && path==null && !cards && !trash && changes.length==0;
+            final long[] retryIds = recheckCollection ? new long[0] : missing;
             activity.runOnUiThread(() -> {
                 if (run != generation) return;
                 scanning = false;
@@ -791,12 +1161,18 @@ final class MediaStoreBridge extends ListView {
                     else tabs.putFolder(path,complete ? ready : null);
                 }
                 if (resetPosition || !unchanged) show(result, live && previous != null);
-                // A pending insert can be invisible until the writer publishes it.
-                // Keep a single bounded retry batch, even across newer notifications.
                 if (retryIds != null) {
                     long now = SystemClock.uptimeMillis();
-                    if (!unpublished.pending()) retryAt = now + 400;
-                    for (long id : retryIds) unpublished.add(id, now);
+                    long due = now + (recheckCollection ? 250 : PUBLISH_DELAYS[attempt]);
+                    if (unpublished.pending()) {
+                        retryAt = Math.min(retryAt,due);
+                        retryAttempt = Math.min(retryAttempt,attempt+1);
+                    } else {
+                        retryAt = due;
+                        retryAttempt = attempt+1;
+                    }
+                    if (recheckCollection) unpublished.add(0,now);
+                    for (long id : retryIds) unpublished.add(id,now);
                 }
                 scheduleChanges();
                 if (complete && page==0 && path==null && retryIds==null && !pending.pending()) {
@@ -804,7 +1180,7 @@ final class MediaStoreBridge extends ListView {
                         deferredWarm=null;
                         if (run==generation) warmFolders(ready.scan,access,sort);
                     };
-                    postDelayed(deferredWarm,live ? 1500 : 160);
+                    postDelayed(deferredWarm,live ? 1500 : previews.constrained ? 900 : 160);
                 }
                 if (complete && path!=null && activity instanceof VideoBridge && !isAttachedToWindow())
                     previews.prefetch(ready,0,Math.min(3,ready.size()),true);
@@ -812,8 +1188,21 @@ final class MediaStoreBridge extends ListView {
         });
     }
 
+    private void readCollections(int access,MediaIndex.Scan scan,CancellationSignal signal,
+                                 boolean trash,String path,long[] ids) {
+        signal.throwIfCanceled();
+        Map<String,?> dates=activity.getSharedPreferences("capture_dates",0).getAll();
+        try {
+            if ((access & 5)!=0) read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,false,scan,signal,trash,path,ids,dates);
+            if ((access & 6)!=0) read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true,scan,signal,trash,path,ids,dates);
+        } finally {
+            // Keep partial results consistent if the second collection fails.
+            if (!scan.cards && !signal.isCanceled()) favourites.apply(scan.data,0,scan.size);
+        }
+    }
+
     private void read(Uri collection, boolean video, MediaIndex.Scan scan, CancellationSignal signal,
-                      boolean trash, String path, long[] ids) {
+                      boolean trash, String path, long[] ids, Map<String,?> dates) {
         signal.throwIfCanceled();
         if (ids != null && (video ? ids[0] >= 0 : ids[ids.length-1] <= 0)) return;
         boolean directory = scan.cards || scan.classified || path != null;
@@ -827,7 +1216,7 @@ final class MediaStoreBridge extends ListView {
         if (scan.cards) fields.add(MediaColumns.SIZE);
         if (trash) fields.add(MediaColumns.DATE_EXPIRES);
         if (scan.classified) fields.add(MediaColumns.DISPLAY_NAME);
-        if (Build.VERSION.SDK_INT >= 30) fields.add(MediaColumns.IS_FAVORITE);
+        if (!scan.cards && Build.VERSION.SDK_INT >= 30) fields.add(MediaColumns.IS_FAVORITE);
         android.os.Bundle query = new android.os.Bundle();
         String selection = MediaColumns.IS_PENDING + "=0";
         List<String> args = new ArrayList<>();
@@ -856,7 +1245,6 @@ final class MediaStoreBridge extends ListView {
             if (c == null) throw new IllegalStateException();
             int records = c.getCount();
             if (ids != null && records > ids.length) throw new IllegalArgumentException("Unbounded result");
-            int first = scan.size;
             scan.reserve(scan.size + records);
             int duration = fields.indexOf(MediaColumns.DURATION);
             int relative = fields.indexOf(MediaColumns.RELATIVE_PATH);
@@ -864,16 +1252,25 @@ final class MediaStoreBridge extends ListView {
             // Slot 5 is folder size for covers and expiry in epoch seconds for Bin tiles.
             int size = fields.indexOf(trash ? MediaColumns.DATE_EXPIRES : MediaColumns.SIZE);
             int favourite = fields.indexOf(MediaColumns.IS_FAVORITE);
-            Map<String,?> dates = activity.getSharedPreferences("capture_dates",0).getAll();
+            String lastVolume=null, lastRelative=null, dir=null;
+            int directoryId=-1, timeline=0;
             while (!signal.isCanceled() && c.moveToNext()) {
                 int flags = video ? 2 : 1;
                 long id = video ? -c.getLong(0) : c.getLong(0);
                 if (!scan.cards && favourite >= 0 && c.getInt(favourite)!=0) flags |= 8;
                 if (directory) {
-                    String dir = c.getString(relative+1) + ":" + (c.isNull(relative) ? "" : c.getString(relative));
+                    String volume=c.getString(relative+1);
+                    String folder=c.isNull(relative) ? "" : c.getString(relative);
+                    if (dir==null || !folder.equals(lastRelative) || !Objects.equals(volume,lastVolume)) {
+                        lastVolume=volume;
+                        lastRelative=folder;
+                        dir=volume+":"+folder;
+                        if (scan.cards) directoryId=scan.directories.computeIfAbsent(dir,k -> scan.directories.size());
+                        else if (scan.classified) timeline=timelineFlag(folder);
+                    }
                     if (path != null && !path.equals(dir)) continue;
-                    if (scan.cards) flags = scan.directories.computeIfAbsent(dir, k -> scan.directories.size());
-                    else if (scan.classified) flags |= pathFlags(dir, c.getString(name));
+                    if (scan.cards) flags=directoryId;
+                    else if (scan.classified) flags |= timeline | pathFlags(dir, c.getString(name));
                 }
                 long modified = c.getLong(2);
                 long taken = c.getLong(1);
@@ -885,13 +1282,13 @@ final class MediaStoreBridge extends ListView {
                 scan.add(id, date, modified,
                     duration < 0 ? 0 : c.getLong(duration), flags, size < 0 ? 0 : c.getLong(size));
             }
-            if (!scan.cards) favourites.apply(scan.data,first,scan.size);
         }
     }
 
     private void show(List<Row> messages) { show(messages, false); }
 
     private void show(List<Row> messages, boolean live) {
+        stopZoom();
         if (rows!=messages) selection.reset();
         boolean atTop = live && getFirstVisiblePosition() == 0 &&
             (getChildCount() == 0 || getChildAt(0).getTop() >= 0);
@@ -907,7 +1304,7 @@ final class MediaStoreBridge extends ListView {
         // viewport callback prunes jobs that actually went offscreen.
         if (!live) previews.resetWindow();
         if (messages instanceof MediaIndex) {
-            rows = messages;
+            rows = page==0 ? ((MediaIndex)messages).withColumns(LEVELS[photoLevel]) : messages;
             emit("count", page, folder, ((MediaIndex)rows).count, false);
         } else {
             rows = Arrays.asList(spacer, messages.get(0), footer);
@@ -927,6 +1324,7 @@ final class MediaStoreBridge extends ListView {
     }
 
     void close() {
+        stopZoom();
         selection.stop();
         if (batch!=null) batch.close();
         if (transition != null) transition.finish();
@@ -1069,15 +1467,16 @@ final class MediaStoreBridge extends ListView {
                 return label;
             }
             LinearLayout strip = (LinearLayout) old;
-            if (strip == null) {
+            int columns = ((MediaIndex)rows).columns;
+            if (strip == null || strip.getChildCount()!=columns) {
                 strip = new LinearLayout(activity);
-                for (int j = 0; j < COLUMNS; j++)
+                for (int j = 0; j < columns; j++)
                     strip.addView(new Tile(), new LinearLayout.LayoutParams(0, -1, 1));
             }
-            int size = Math.max(1, parent.getWidth() / COLUMNS);
+            int size = Math.max(1, parent.getWidth() / columns);
             if (strip.getLayoutParams() == null || strip.getLayoutParams().height != size)
                 strip.setLayoutParams(new AbsListView.LayoutParams(-1, size));
-            for (int j = 0; j < COLUMNS; j++)
+            for (int j = 0; j < columns; j++)
                 ((Tile) strip.getChildAt(j)).bind(j < row.items.size() ? row.items.get(j) : null);
             return strip;
         }
@@ -1186,7 +1585,7 @@ final class MediaStoreBridge extends ListView {
         int row = displayed == album ? album.rowFor(index)
             : displayed.locate(album.uri(index).toString(),false,-1);
         if (row <= 0) return;
-        setSelectionFromTop(row, Math.max(headerHeight, getHeight()/2-getWidth()/COLUMNS/2));
+        setSelectionFromTop(row, Math.max(headerHeight, getHeight()/2-getWidth()/displayed.columns/2));
     }
 
     private FolderTransition transition;
@@ -1208,7 +1607,9 @@ final class MediaStoreBridge extends ListView {
         private final Rect bounds = new Rect();
         private final RectF badge = new RectF();
         private Bitmap bitmap;
-        private String label;
+        private String label, remaining;
+        private float labelWidth, remainingWidth;
+        private long displayedDays=-1;
         private boolean failed;
         Item current;
 
@@ -1232,7 +1633,10 @@ final class MediaStoreBridge extends ListView {
             if (item == null) { bitmap = null; return; }
             setContentDescription(item.video ? "Video" : "Photo");
             label = item.video ? "\u25b6 " + item.duration : "";
-            previews.bind(this, item);
+            if (item.video && !item.cover) labelWidth=paint.measureText(label);
+            Bitmap held = bindingZoom==null ? null : bindingZoom.visible.get(item.index);
+            if (held!=null) display(held);
+            else previews.bind(this, item);
         }
 
         void display(Bitmap image) {
@@ -1267,19 +1671,24 @@ final class MediaStoreBridge extends ListView {
                 long expires=data.scan.data[data.order[current.index]*MediaIndex.STRIDE+5];
                 if (expires>0) {
                     long days=Math.max(0,(expires-System.currentTimeMillis()/1000+86399)/86400);
-                    String remaining=days==0 ? "Today" : days+(days==1 ? " day" : " days");
+
                     float y=h-dp(5);
                     paint.setTextSize(dp(10));
-                    badge.set(dp(3),y-dp(16),dp(11)+paint.measureText(remaining),y);
+                    if (displayedDays!=days) {
+                        displayedDays=days;
+                        remaining=days==0 ? "Today" : days+(days==1 ? " day" : " days");
+                        remainingWidth=paint.measureText(remaining);
+                    }
+                    badge.set(dp(3),y-dp(16),dp(11)+remainingWidth,y);
                     paint.setColor(0x99000000);
                     canvas.drawRoundRect(badge,dp(8),dp(8),paint);
                     paint.setColor(Color.WHITE);
                     canvas.drawText(remaining,dp(7),y-dp(4),paint);
                     paint.setTextSize(dp(11));
                 }
-            } else if (current.video && !current.cover) {
+            } else if (current.video && !current.cover && w>=dp(50)) {
                 float x = dp(4), y = h - dp(4);
-                badge.set(x, y - dp(17), x + paint.measureText(label) + dp(8), y);
+                badge.set(x, y - dp(17), x + labelWidth + dp(8), y);
                 paint.setColor(0x96000000);
                 canvas.drawRoundRect(badge, dp(4), dp(4), paint);
                 paint.setColor(Color.WHITE);
@@ -1322,6 +1731,20 @@ final class MediaIndex extends AbstractList<Row> {
                 missing[write++] = id;
             }
             return missing;
+        }
+
+        // Never poll a known deletion. Only previously unseen IDs can be new captures.
+        long[] unpublished(long[] ids, Scan delta) {
+            long[] absent = delta.absent(ids);
+            if (absent.length==0) return null;
+            boolean[] found = new boolean[absent.length];
+            for (int i=0;i<size;i++) {
+                int slot = Arrays.binarySearch(absent,data[i*STRIDE]);
+                if (slot>=0) found[slot]=true;
+            }
+            int n=0;
+            for (int i=0;i<absent.length;i++) if (!found[i]) absent[n++]=absent[i];
+            return n==0 ? null : Arrays.copyOf(absent,n);
         }
 
         // Replace only the requested IDs. Missing rows have been deleted, moved,
@@ -1420,9 +1843,11 @@ final class MediaIndex extends AbstractList<Row> {
     final boolean ascending;
     final Scan scan;
     final int[] order, offsets;
+    final int columns;
+    private final MediaIndex original;
     final long[] totals;
     final String[] names;
-    final int count, first;
+    final int count, first, videoCount, unlikedCount;
     final String summary;
     private int dateSlot = -1;
     private String dateText;
@@ -1431,6 +1856,14 @@ final class MediaIndex extends AbstractList<Row> {
     private final int year = LocalDate.now(zone).getYear();
     private final DateTimeFormatter recent = DateTimeFormatter.ofPattern("d MMM");
     private final DateTimeFormatter older = DateTimeFormatter.ofPattern("d MMM yyyy");
+    private static final DateTimeFormatter MONTH = DateTimeFormatter.ofPattern("MMM yyyy");
+
+    private String period(int pos) {
+        long time = scan.data[order[pos]*STRIDE+1];
+        if (time<=0) return "Unknown date";
+        LocalDate date = Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
+        return columns>=14 ? Integer.toString(date.getYear()) : date.format(MONTH);
+    }
     private final LruCache<Integer,Row> window = new LruCache<>(48);
     private static final Row SPACE = new Row("", false);
 
@@ -1479,52 +1912,104 @@ final class MediaIndex extends AbstractList<Row> {
         }
         empty = count == 0 && emptyText != null ? new Row(emptyText, true) : null;
         int[] days = new int[count];
-        int videos = 0;
+        int videos = 0, unliked = 0;
+        original = this;
+        columns=scan.cards ? MediaStoreBridge.FOLDER_COLUMNS : MediaStoreBridge.COLUMNS;
+        boolean headers=!scan.cards && !scan.trash;
+        int groups=0;
         if (!scan.cards) {
             // Sorted timestamps usually stay in one local day for many tiles.
             long from = 0, until = 0;
             int day = Integer.MIN_VALUE;
             for (int i=0; i<count; i++) {
-                if (id(i) < 0) videos++;
-                long time = scan.data[order[i] * STRIDE + 1];
-                if (time == 0) { days[i] = Integer.MIN_VALUE; continue; }
+                int record = order[i] * STRIDE;
+                if (scan.data[record] < 0) videos++;
+                if ((scan.data[record+4]&8)==0) unliked++;
+                long time = scan.data[record + 1];
+                if (!headers) continue;
+                if (time == 0) {
+                    if (i==0 || days[i-1]!=Integer.MIN_VALUE) groups++;
+                    days[i]=Integer.MIN_VALUE;
+                    continue;
+                }
                 if (time < from || time >= until) {
                     LocalDate date = Instant.ofEpochMilli(time).atZone(zone).toLocalDate();
                     day = (int)date.toEpochDay();
                     from = date.atStartOfDay(zone).toInstant().toEpochMilli();
                     until = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
                 }
+                if (i==0 || days[i-1]!=day) groups++;
                 days[i] = day;
             }
         }
+        videoCount = videos;
+        unlikedCount = unliked;
         int photos = count - videos;
         summary = photos + (photos == 1 ? " photo, " : " photos, ")
             + videos + (videos == 1 ? " video" : " videos");
-        int[] starts = new int[2 * count + 1];
-        int rows = MediaPlan.offsets(days, starts, scan.cards ? MediaStoreBridge.FOLDER_COLUMNS : MediaStoreBridge.COLUMNS, !scan.cards && !scan.trash);
-        offsets = Arrays.copyOf(starts, rows + 1);
+        // Each day adds one header and at most one partially filled row.
+        int capacityRows=Math.min(2*count,(count+columns-1)/columns+2*groups);
+        int[] starts = new int[capacityRows+1];
+        int rows = MediaPlan.offsets(days,starts,columns,headers);
+        if (rows==0 && count!=0) throw new IllegalStateException("Missing media rows");
+        offsets = rows==capacityRows ? starts : Arrays.copyOf(starts,rows+1);
     }
 
     // Blood has already grouped and compacted the albums. Reorder just the
     // cover indices, sharing the immutable totals and row offsets.
     MediaIndex sortedFolders(int sort) {
         if (!scan.cards || sort == folderSort) return this;
-        return new MediaIndex(this,sort);
+        return new MediaIndex(this,sort,columns);
     }
 
-    private MediaIndex(MediaIndex base, int sort) {
+    MediaIndex withColumns(int width) {
+        if (width==columns || scan.cards || scan.trash || count==0) return this;
+        if (width==original.columns) return original;
+        return new MediaIndex(original,folderSort,width);
+    }
+
+    // Reuse the sorted library and day boundaries without another MediaStore scan.
+    private int[] regroup(int[] days) {
+        if (columns>MediaStoreBridge.COLUMNS) {
+            int[] packed = new int[(count+columns-1)/columns+1];
+            for (int i=0;i<packed.length-1;i++) packed[i]=i*columns;
+            packed[packed.length-1]=count;
+            return packed;
+        }
+        int[] result = new int[days.length+count/columns+1];
+        int n=0;
+        for (int i=0;i<days.length-1;) {
+            int header=days[i++];
+            while (i<days.length && days[i]>=0) i++;
+            int end=i==days.length ? count : ~days[i];
+            result[n++]=header;
+            for (int pos=~header;pos<end;pos+=columns) result[n++]=pos;
+        }
+        result[n++]=count;
+        return Arrays.copyOf(result,n);
+    }
+
+    private MediaIndex(MediaIndex base, int sort, int width) {
         folderSort = sort;
         scan = base.scan;
         mask = base.mask;
         ascending = base.ascending;
         first = base.first;
         count = base.count;
+        videoCount = base.videoCount;
+        unlikedCount = base.unlikedCount;
         summary = base.summary;
         notice = base.notice;
         empty = base.empty;
         names = base.names;
-        offsets = base.offsets;
+        columns = width;
+        original = scan.cards ? this : base;
+        offsets = scan.cards ? base.offsets : regroup(base.offsets);
         totals = base.totals;
+        if (!scan.cards) {
+            order = base.order;
+            return;
+        }
         String[] labels = new String[count];
         int capacity = 4*count;
         for (int i=0; i<count; i++) {
@@ -1574,7 +2059,7 @@ final class MediaIndex extends AbstractList<Row> {
             Uri uri = Uri.parse(anchor);
             long id = ContentUris.parseId(uri);
             if (anchor.startsWith(MediaStore.Video.Media.EXTERNAL_CONTENT_URI.toString())) id = -id;
-            // Try the previous row first. Most relaunches have unchanged content.
+            // Try the previous row first. Most tab switches have unchanged content.
             int slot = fallback - first + (day ? 1 : 0);
             if (slot >= 0 && slot < offsets.length-1 && offsets[slot] >= 0
                     && id(offsets[slot]) == id && (!day || (slot > 0 && offsets[slot-1] < 0))) return fallback;
@@ -1621,6 +2106,10 @@ final class MediaIndex extends AbstractList<Row> {
             row = new Row(title, false);
         } else {
             row = new Row(null, false);
+            if (columns>MediaStoreBridge.COLUMNS) {
+                String label = period(pos);
+                if (slot==0 || !label.equals(period(start(slot-1)))) row.period = label;
+            }
             int end = start(slot+1);
             for (int i=pos; i<end; i++) {
                 int p = order[i]*STRIDE;
@@ -1657,16 +2146,24 @@ final class MediaChanges {
 // write access to a photo each time its star is tapped.
 final class Favourites {
     private final SharedPreferences prefs;
-    private volatile long[] overrides;
-    private long revision = -1;
+    private volatile long[] overrides = new long[0];
+    private volatile long revision = -1;
 
     Favourites(Context context) {
         this(context.getSharedPreferences("gallery-stars", Context.MODE_PRIVATE));
     }
 
-    Favourites(SharedPreferences prefs) {
+    Favourites(SharedPreferences prefs) { this(prefs,false); }
+
+    Favourites(SharedPreferences prefs, boolean defer) {
         this.prefs = prefs;
-        reload();
+        if (!defer) reload();
+    }
+
+    // The grid loads and sorts overrides on its serial scanner. Avoid waiting
+    // for the initial preferences file on the UI thread.
+    boolean needsReload() {
+        return revision<0 || revision!=prefs.getLong("revision",0);
     }
 
     boolean reload() {
@@ -1693,9 +2190,17 @@ final class Favourites {
     }
 
     boolean contains(long id, boolean system) {
-        long[] item = {id,0,0,0,system ? 8 : 0,0};
-        apply(item,0,1);
-        return (item[4] & 8) != 0;
+        // Viewer paging checks one ID at a time. Avoid JNI and temporary records.
+        long[] pairs=overrides;
+        int lo=0, hi=pairs.length/2;
+        while (lo<hi) {
+            int mid=(lo+hi)>>>1;
+            long key=pairs[2*mid];
+            if (key==id) return pairs[2*mid+1]!=0;
+            if (key<id) lo=mid+1;
+            else hi=mid;
+        }
+        return system;
     }
 
     void set(long id, boolean value) {

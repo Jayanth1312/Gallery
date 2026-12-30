@@ -30,6 +30,7 @@ final class Playback {
     private boolean closed,muted=true,playing,tracking,saving;
     private float rate=1;
     private int duration,second=-1;
+    private String durationLabel="";
     private long lastSeek;
 
     Playback(VideoBridge host,VideoView surface,FrameLayout overlay,Bundle state) {
@@ -50,7 +51,7 @@ final class Playback {
         bar.addView(play,dp(44),dp(48));
         play.setOnClickListener(v -> {
             playing=!playing;
-            if (playing) resume(); else surface.pause();
+            if (playing) resume(); else { surface.pause(); suspend(); }
             icons();
         });
 
@@ -176,7 +177,7 @@ final class Playback {
     private void display(int position) {
         if (position/1000==second) return;
         second=position/1000;
-        clock.setText(MediaStoreBridge.formatDuration(position)+" / "+MediaStoreBridge.formatDuration(duration));
+        clock.setText(MediaStoreBridge.formatDuration(position)+" / "+durationLabel);
     }
 
     private final Runnable tick=new Runnable() {
@@ -187,10 +188,11 @@ final class Playback {
                 seek.setProgress(time);
                 display(time);
             }
-            main.postDelayed(this,playing ? 80 : 350);
+            if (playing) main.postDelayed(this,80);
         }
     };
     void visible(boolean show) {
+        if (show==(bar.getVisibility()==View.VISIBLE)) return;
         bar.setVisibility(show ? View.VISIBLE : View.INVISIBLE);
         if (!show) preview.setVisibility(View.GONE);
         main.removeCallbacks(tick);
@@ -200,11 +202,19 @@ final class Playback {
         player=p;
         volume();
         duration=p.getDuration();
+        durationLabel=MediaStoreBridge.formatDuration(duration);
         seek.setMax(Math.max(1,duration));
         second=-1;
         if (rate!=1) setRate(rate);
         main.removeCallbacks(tick);
         main.post(tick);
+    }
+    void seekComplete() {
+        if (!playing && !tracking && !closed && player!=null) {
+            int time=surface.getCurrentPosition();
+            seek.setProgress(time);
+            display(time);
+        }
     }
     void suspend() { main.removeCallbacks(tick); }
     void resume() {

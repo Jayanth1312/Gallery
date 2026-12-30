@@ -55,27 +55,56 @@ final class BatchActions {
         });
     }
 
-    void run(String action,MediaIndex index,BitSet selected,boolean allLiked) {
-        if (busy || pending!=0) return;
-        ids=new long[selected.cardinality()];
-        uris=new ArrayList<>(ids.length);
-        photos=movies=false;
-        for (int i=selected.nextSetBit(0);i>=0;i=selected.nextSetBit(i+1)) {
-            long id=index.id(i);
-            ids[uris.size()]=id;
-            photos |= id>0;
-            movies |= id<0;
-            uris.add(index.uri(i));
+    static final class Selection {
+        final ArrayList<Uri> uris;
+        final long[] ids;
+        boolean photos, movies;
+
+        Selection(MediaIndex index,BitSet selected,boolean idsOnly) {
+            ids=new long[selected.cardinality()];
+            uris=new ArrayList<>(idsOnly ? 0 : ids.length);
+            int position=0;
+            for (int i=selected.nextSetBit(0);i>=0;i=selected.nextSetBit(i+1)) {
+                if ((position&255)==0 && Thread.currentThread().isInterrupted())
+                    throw new CancellationException();
+                long id=index.id(i);
+                ids[position++]=id;
+                if (idsOnly) continue;
+                photos |= id>0;
+                movies |= id<0;
+                uris.add(index.uri(i));
+            }
         }
+    }
+
+    void run(String action,MediaIndex index,BitSet selected,boolean allLiked) {
+        if (busy || pending!=0 || index==null) return;
+        BitSet snapshot=(BitSet)selected.clone();
+        boolean idsOnly="star".equals(action) || "adjust".equals(action);
+        work(() -> new Selection(index,snapshot,idsOnly), batch -> {
+            if (grid.media()!=index || !selected.equals(snapshot) || host.isFinishing()) return;
+            ids=batch.ids;
+            uris=batch.uris;
+            photos=batch.photos;
+            movies=batch.movies;
+            dispatch(action,index,allLiked);
+        });
+    }
+
+    private void dispatch(String action,MediaIndex index,boolean allLiked) {
         switch(action) {
             case "share": share(); break;
             case "star":
                 SharedPreferences prefs=host.getSharedPreferences("gallery-stars",0);
-                SharedPreferences.Editor edit=prefs.edit();
-                for (long id:ids) edit.putBoolean(Long.toString(id),!allLiked);
-                edit.putLong("revision",prefs.getLong("revision",0)+1).apply();
-                grid.finishSelection();
-                grid.onStarChanged();
+                work(() -> {
+                    SharedPreferences.Editor edit=prefs.edit();
+                    for (long id:ids) edit.putBoolean(Long.toString(id),!allLiked);
+                    return edit;
+                }, edit -> {
+                    edit.putLong("revision",prefs.getLong("revision",0)+1).apply();
+                    grid.finishSelection();
+                    grid.onStarChanged();
+                });
                 break;
             case "delete":
                 if (Build.VERSION.SDK_INT<30) {
@@ -119,11 +148,16 @@ final class BatchActions {
                 new AlertDialog.Builder(host).setTitle("Adjust date & time")
                     .setMessage("Use this date and time for "+ids.length+" selected items in Gallery only?")
                     .setNegativeButton("Cancel",null).setPositiveButton("Apply",(dialog,which) -> {
-                        SharedPreferences.Editor edit=host.getSharedPreferences("capture_dates",0).edit();
-                        for (long id:ids) edit.putLong(Long.toString(id),date.getTimeInMillis());
-                        edit.apply();
-                        grid.finishSelection();
-                        grid.dateChanged();
+                        long time=date.getTimeInMillis();
+                        work(() -> {
+                            SharedPreferences.Editor edit=host.getSharedPreferences("capture_dates",0).edit();
+                            for (long id:ids) edit.putLong(Long.toString(id),time);
+                            edit.apply();
+                            return true;
+                        }, saved -> {
+                            grid.finishSelection();
+                            grid.dateChanged();
+                        });
                     }).show();
             },date.get(Calendar.HOUR_OF_DAY),date.get(Calendar.MINUTE),true).show();
         },date.get(Calendar.YEAR),date.get(Calendar.MONTH),date.get(Calendar.DAY_OF_MONTH)).show();

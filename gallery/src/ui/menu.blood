@@ -67,7 +67,7 @@ pub fn draw_menu_overlay(mut v: native.View<Msg>, s: State, header_height: f32, 
                 }
             }
         } else {
-            if !s.overview() {
+            if s.can_select() {
                 grid_option(mut v,"select","Select",theme)
             }
             grid_option(mut v,"settings","Settings",theme)

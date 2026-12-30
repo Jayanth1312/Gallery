@@ -33,7 +33,23 @@ public final class VideoBridge extends Activity {
     private final int[] adjacent = {-1,-1};
     private final ImageView[] sides = new ImageView[2];
     private final android.util.LruCache<Uri,Bitmap> previews = new android.util.LruCache<>(3);
-    private final ExecutorService loader = Executors.newSingleThreadExecutor();
+    private final ThreadPoolExecutor loader = new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,
+        new LinkedBlockingQueue<>());
+    private android.os.CancellationSignal sideReads;
+    private boolean constrained;
+    private int previewSide;
+    private int pixelLimit;
+
+    static int photoBudget(long heapBytes,boolean constrained) {
+        // Leave room for the visible photo, the next decode, the grid and video surfaces.
+        return constrained ? (int)Math.max(1000000L,Math.min(3000000L,heapBytes/48)) : 8000000;
+    }
+
+    private void cancelSides() {
+        loader.getQueue().clear();
+        if (sideReads!=null) sideReads.cancel();
+        sideReads=null;
+    }
     private VelocityTracker velocity;
     private ValueAnimator motion;
     private boolean closing;
@@ -65,6 +81,11 @@ public final class VideoBridge extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Runtime runtime=Runtime.getRuntime();
+        constrained=getSystemService(android.app.ActivityManager.class).isLowRamDevice()
+            || runtime.maxMemory()<=192L*1024*1024 || runtime.availableProcessors()<=4;
+        previewSide=constrained ? 512 : 960;
+        pixelLimit=photoBudget(runtime.maxMemory(),constrained);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         dark = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
@@ -270,13 +291,15 @@ public final class VideoBridge extends Activity {
         }
     }
 
-    private void animate(long duration, java.util.function.Consumer<Float> frame, Runnable end) {
+    private interface FrameUpdate { void accept(float progress); }
+
+    private void animate(long duration, FrameUpdate frame, Runnable end) {
         motion = ValueAnimator.ofFloat(0,1);
         motion.setDuration(duration);
         // Horizontal interpolation already includes release velocity in Blood.
         motion.setInterpolator(!closing && this.frame[10] == 1
             ? new android.view.animation.LinearInterpolator() : new PathInterpolator(0.25f,0.5f,0.45f,1f));
-        motion.addUpdateListener(a -> frame.accept((float)a.getAnimatedValue()));
+        motion.addUpdateListener(a -> frame.accept(a.getAnimatedFraction()));
         motion.addListener(new android.animation.AnimatorListenerAdapter() {
             public void onAnimationEnd(android.animation.Animator a) {
                 motion = null;
@@ -401,6 +424,8 @@ public final class VideoBridge extends Activity {
     }
 
     private void prepareSides(int run) {
+        cancelSides();
+        android.os.CancellationSignal signal=sideReads=new android.os.CancellationSignal();
         for (int i=0; i<2; i++) {
             int step = i == 0 ? -1 : 1;
             int next = index + step;
@@ -417,17 +442,22 @@ public final class VideoBridge extends Activity {
             Bitmap cached = previews.get(key);
             if (cached != null) { side.setImageBitmap(cached); continue; }
             side.setImageBitmap(preview(key));
-            loader.execute(() -> {
-                if (run != generation) return;
-                try {
-                    Bitmap bitmap = getContentResolver().loadThumbnail(key,new android.util.Size(960,960),null);
-                    runOnUiThread(() -> {
-                        if (run != generation) return;
-                        previews.put(key,bitmap);
-                        side.setImageBitmap(bitmap);
-                    });
-                } catch (Exception ignored) { /* Full decode still runs on selection. */ }
-            });
+            Runnable load=() -> {
+                if (run!=generation || signal.isCanceled() || closing) return;
+                loader.execute(() -> {
+                    if (run!=generation || signal.isCanceled()) return;
+                    try {
+                        Bitmap bitmap = getContentResolver().loadThumbnail(key,new android.util.Size(previewSide,previewSide),signal);
+                        runOnUiThread(() -> {
+                            if (run!=generation || signal.isCanceled()) return;
+                            previews.put(key,bitmap);
+                            side.setImageBitmap(bitmap);
+                        });
+                    } catch (Exception ignored) { /* Full decode still runs on selection. */ }
+                });
+            };
+            // Let the selected item start reading before speculative neighbours.
+            stage.postDelayed(load,constrained ? 120 : 32);
         }
     }
 
@@ -533,7 +563,9 @@ public final class VideoBridge extends Activity {
                 p.setLooping(true);
                 // A paused first frame can arrive without a rendering-start event.
                 p.setOnSeekCompleteListener(done -> {
-                    if (run==generation && stage.getChildCount()>1) stage.removeViewAt(1);
+                    if (run!=generation) return;
+                    if (stage.getChildCount()>1) stage.removeViewAt(1);
+                    playback.seekComplete();
                 });
                 playback.prepared(p);
                 player.seekTo(Math.max(1,position));
@@ -558,11 +590,13 @@ public final class VideoBridge extends Activity {
     }
 
     private void decode(int run, Uri target, int w, int h) {
+        if (run!=generation) return;
         try {
             Bitmap bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),target),
                 (d,info,source) -> {
+                    if (run!=generation) throw new java.util.concurrent.CancellationException();
                     // Retain more detail for zoom without decoding unbounded originals.
-                    float quality=Math.min(2f,(float)Math.sqrt(8000000d/((double)w*h)));
+                    float quality=Math.min(2f,(float)Math.sqrt(pixelLimit/((double)w*h)));
                     int[] size = {info.getSize().getWidth(), info.getSize().getHeight(), Math.round(w*quality), Math.round(h*quality)};
                     if (!MediaPlan.fit(size)) throw new IllegalArgumentException("Invalid image size");
                     d.setTargetSize(size[0],size[1]);
@@ -575,7 +609,7 @@ public final class VideoBridge extends Activity {
                 photo.setImageBitmap(bitmap);
                 if (opening) expandFromTile();
             });
-        } catch (Exception e) { runOnUiThread(() -> failed(run)); }
+        } catch (Exception e) { if (run==generation) runOnUiThread(() -> failed(run)); }
     }
 
     private void failed(int run) {
@@ -653,6 +687,10 @@ public final class VideoBridge extends Activity {
 
     @Override public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        if (level>=10) {
+            cancelSides();
+            previews.evictAll();
+        }
         if (folderGrid==null) return;
         if (!albumVisible && (level==15 || level>=40)) {
             folderGrid.close();
@@ -724,6 +762,7 @@ public final class VideoBridge extends Activity {
             motion.cancel();
         }
         if (velocity != null) velocity.recycle();
+        cancelSides();
         loader.shutdownNow();
         decoder.shutdownNow();
         super.onDestroy();

@@ -13,13 +13,13 @@ pub fn gallery_changes(mut q: [i64], op: i32, id: i64, now: i64) -> i64 {
         let count = q[0]
         q[0] = 0
         q[1] = 0
-        if op == 2 { q[2] = now + 96 }
+        if op == 2 { q[2] = now + 48 }
         if count > 0 { return count }
         return 0
     }
     if q[0] < 0 { return 0 }
     if q[0] == 0 {
-        q[1] = now + 24
+        q[1] = now
         if q[2] > q[1] { q[1] = q[2] }
     }
     let end = 3 + q[0].to_u64()
@@ -95,11 +95,11 @@ test "change batches preserve deadlines, sort IDs and escalate overflow" {
     gallery_changes(mut q.items.slice_mut(0,5),0,14,0)
     gallery_changes(mut q.items.slice_mut(0,5),0,-2,10)
     gallery_changes(mut q.items.slice_mut(0,5),0,14,23)
-    assert gallery_changes(mut q.items.slice_mut(0,5),1,0,23) == 1
+    assert gallery_changes(mut q.items.slice_mut(0,5),1,0,23) == 0
     assert gallery_changes(mut q.items.slice_mut(0,5),2,0,24) == 2
     assert q[0] == 0 && q[3] == -2 && q[4] == 14
     gallery_changes(mut q.items.slice_mut(0,5),0,1,25)
-    assert gallery_changes(mut q.items.slice_mut(0,5),1,0,25) == 95
+    assert gallery_changes(mut q.items.slice_mut(0,5),1,0,25) == 47
     gallery_changes(mut q.items.slice_mut(0,5),0,2,26)
     gallery_changes(mut q.items.slice_mut(0,5),0,3,27)
     assert q[0] == -1

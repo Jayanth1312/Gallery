@@ -234,6 +234,7 @@ pub struct State {
     pub favourites_oldest: bool = false
     pub photos_oldest: bool = false
     pub menu: MenuKind = .None
+    pub photo_selection: bool = true
     pub selecting: bool = false
     pub selected_count: i64 = 0
     pub selected_video: bool = false
@@ -250,6 +251,9 @@ pub fn State.in_folder(s: State) -> bool { !s.folder.is_empty() }
 
 pub fn State.overview(s: State) -> bool { s.tab is .Folders && !s.in_folder() }
 pub fn State.nested(s: State) -> bool { s.in_folder() || s.tab is .Bin || s.tab is .Favourites }
+pub fn State.can_select(s: State) -> bool {
+    !s.overview() && (!(s.tab is .Photos) || s.photo_selection)
+}
 pub fn State.has_actions(s: State) -> bool { !(s.tab is .Bin) }
 
 pub fn folder_options() -> Vec<MenuItem> {

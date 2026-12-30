@@ -44,12 +44,13 @@ final class GridSelection {
     void begin(MediaIndex data) {
         grid.cancelGesture(0,0);
         grid.systemPrompt=MediaStoreBridge.needsSystemPrompt((android.app.Activity)grid.getContext());
+        range.attach(data);
         index = data;
         changed();
     }
 
     void toggleAll() {
-        range.bits.set(0,index.count,range.bits.cardinality()!=index.count);
+        range.set(0,index.count,range.count!=index.count);
         changed();
     }
 
@@ -57,7 +58,7 @@ final class GridSelection {
         stop();
         if (active()) {
             index = null;
-            range.bits.clear();
+            range.attach(null);
             changed();
         }
     }
@@ -67,18 +68,11 @@ final class GridSelection {
     }
 
     boolean allLiked() {
-        if (!active() || range.bits.isEmpty()) return false;
-        for (int i=range.bits.nextSetBit(0); i>=0; i=range.bits.nextSetBit(i+1))
-            if (!liked(index,i)) return false;
-        return true;
+        return range.count>0 && range.unliked==0;
     }
 
     private void changed() {
-        boolean video=false;
-        for (int i=range.bits.nextSetBit(0);i>=0;i=range.bits.nextSetBit(i+1)) {
-            if (index.id(i)<0) { video=true; break; }
-        }
-        grid.selectionChanged(active() ? range.bits.cardinality() : -1,allLiked(),video);
+        grid.selectionChanged(active() ? range.count : -1,allLiked(),range.videos>0);
         grid.invalidate();
     }
 
@@ -102,6 +96,7 @@ final class GridSelection {
         if (held) grid.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         if (!active()) grid.systemPrompt=MediaStoreBridge.needsSystemPrompt((android.app.Activity)grid.getContext());
         index = grid.media();
+        range.attach(index);
         range.begin(anchor);
         last = anchor;
         changed();
@@ -135,9 +130,21 @@ final class GridSelection {
             if (!clamp) day = slot;
             return clamp ? first : -1;
         }
-        int col = Math.max(0,Math.min(4,(int)(px*5/grid.getWidth())));
+        View strip = grid.getChildAt(row-grid.getFirstVisiblePosition());
+        if (!(strip instanceof ViewGroup)) return -1;
+        ViewGroup group = (ViewGroup)strip;
+        float localX = px-strip.getLeft();
+        if (clamp) localX = Math.max(0,Math.min(strip.getWidth()-1,localX));
         int end = data.start(slot+1);
-        return first+col < end ? first+col : clamp ? end-1 : -1;
+        for (int col=0;col<group.getChildCount();col++) {
+            View tile = group.getChildAt(col);
+            if (localX<tile.getLeft() || localX>=tile.getRight()) continue;
+            if (first+col>=end) return clamp ? end-1 : -1;
+            if (!clamp) preview = active() && localX-tile.getLeft()<32*dp
+                && py-strip.getTop()-tile.getTop()<32*dp;
+            return first+col;
+        }
+        return -1;
     }
 
     private int dayEnd(int slot) {
@@ -152,9 +159,8 @@ final class GridSelection {
         if (action == MotionEvent.ACTION_DOWN) {
             stop();
             x=px; y=py;
+            preview = false;
             anchor = position(data,x,y,false);
-            preview = active() && px% (grid.getWidth()/5f) < 32*dp && anchor>=0
-                && py-grid.getChildAt(grid.pointToPosition((int)x,(int)y)-grid.getFirstVisiblePosition()).getTop()<32*dp;
             if (anchor>=0) grid.postDelayed(hold,ViewConfiguration.getLongPressTimeout());
             return false;
         }
@@ -185,9 +191,9 @@ final class GridSelection {
                 grid.cancelListTouch(e);
                 if (day>=0) {
                     int from=index.start(day), to=dayEnd(day);
-                    range.bits.set(from,to,range.bits.nextClearBit(from)<to);
+                    range.set(from,to,range.bits.nextClearBit(from)<to);
                 } else if (preview) grid.preview(index,anchor);
-                else range.bits.flip(anchor);
+                else range.set(anchor,anchor+1,!range.bits.get(anchor));
                 changed();
             }
             stop();
@@ -231,13 +237,21 @@ final class GridSelection {
                 View tile=group.getChildAt(i-first);
                 if (tile==null) continue;
                 float l=tile.getLeft(),t=strip.getTop(),r=tile.getRight(),b=strip.getBottom();
+                c.save();
+                float scale=Math.min(1,(r-l)/(40*dp));
+                c.scale(scale,scale,l,t);
+                r=l+(r-l)/scale;
+                b=t+(b-t)/scale;
                 if (!data.scan.trash && liked(data,i)) {
                     c.save();
                     c.translate(r-14*dp,t+14*dp);
                     c.drawPath(star,white);
                     c.restore();
                 }
-                if (!active()) continue;
+                if (!active()) {
+                    c.restore();
+                    continue;
+                }
                 boolean selected=range.bits.get(i);
                 if (selected) {
                     paint.setColor(data.scan.trash ? 0x55000000 : 0x66ffffff);
@@ -257,6 +271,7 @@ final class GridSelection {
                 }
                 c.restore();
                 check(c,r-17*dp,b-17*dp,selected);
+                c.restore();
             }
         }
     }
@@ -265,15 +280,57 @@ final class GridSelection {
 final class SelectionRange {
     final BitSet bits = new BitSet();
     private BitSet original;
-    private int anchor;
+    private MediaIndex index;
+    private int anchor, low, high;
+    int count, videos, unliked;
+
+    void attach(MediaIndex data) {
+        if (index==data) return;
+        index=data;
+        original=null;
+        bits.clear();
+        count=videos=unliked=0;
+    }
+
+    private void update(int i,boolean value) {
+        if (bits.get(i)==value) return;
+        bits.set(i,value);
+        int delta=value ? 1 : -1;
+        count+=delta;
+        if (index!=null) {
+            int p=index.order[i]*MediaIndex.STRIDE;
+            if (index.scan.data[p]<0) videos+=delta;
+            if ((index.scan.data[p+4]&8)==0) unliked+=delta;
+        }
+    }
+
+    void set(int from,int to,boolean value) {
+        // Select All can reuse totals collected during background indexing.
+        if (index!=null && from==0 && to==index.count) {
+            bits.set(from,to,value);
+            count=value ? to : 0;
+            videos=value ? index.videoCount : 0;
+            unliked=value ? index.unlikedCount : 0;
+            return;
+        }
+        for (int i=from;i<to;i++) update(i,value);
+    }
+
     void begin(int at) {
         original=(BitSet)bits.clone();
-        anchor=at;
+        anchor=low=high=at;
         extend(at);
     }
+
+    // Restore only the portion left behind, including when crossing the anchor.
     void extend(int at) {
-        bits.clear();
-        bits.or(original);
-        bits.set(Math.min(anchor,at),Math.max(anchor,at)+1,!original.get(anchor));
+        int left=Math.min(anchor,at), right=Math.max(anchor,at)+1;
+        boolean select=!original.get(anchor);
+        for (int i=low;i<left;i++) update(i,original.get(i));
+        for (int i=right;i<high;i++) update(i,original.get(i));
+        set(left,low,select);
+        set(high,right,select);
+        low=left;
+        high=right;
     }
 }
