@@ -1,0 +1,58 @@
+# Gallery contributor guide
+
+## Blood first
+
+- Write app behaviour, state, UI and portable computation in Blood. Use C for JNI and measured native bottlenecks. Add Java only when the Android boundary or an existing Java test harness requires it. Reuse existing adapters.
+- Design for a five-year-old phone with 4 GB LPDDR3 RAM and 64 GB UFS 2.2 storage. Bound caches, recycle visible rows, avoid per-frame allocations and batch work across JNI. Measure latency and peak memory before replacing a working path.
+- Plan for Android 8 (API 26). The current Gallery manifest requires Android 10 (API 29). Keep the minimum SDK change and older-platform fallbacks for a separate compatibility pass.
+- Update `migration_plan.md` with every migration. Tick completed changes and verified checks separately. Record the test results and leave pending device checks open.
+- Keep this map current when moving code. Paths below are relative to the repository root.
+
+## Build and verification
+
+Run `pwsh -NoProfile -File ./build.ps1 -App gallery` from the root. The default target is Pulse. Add `-Release` for a release build. Edit sources below. The build regenerates staged files under `build/gallery/`.
+
+After building, run `blood test app` with a native compiler and `blood test bn_host --engine vm` in `build/gallery/project` using the repository's `.tools/bin/blood.exe`. App tests involving host effects need native execution. Use device checks for rendering, I/O and playback.
+
+| Path | Responsibility |
+| --- | --- |
+| `migration_plan.md` | Migration order, current experiments and acceptance criteria |
+| `gallery/MEDIA.md`, `gallery/PERFORMANCE.md` | Pipeline and test notes, then performance audit findings to verify |
+| `build.ps1` | Stages Blood packages, lists native exports, compiles and packages the APK |
+| `gallery/prepare.ps1` | Integrates Gallery with generated Android host sources |
+| `gallery/plasma.json`, `gallery/plasma.name`, `gallery/res/` | App configuration, name and Android resources |
+| `blood-native/` | Shared runtime, layout and Android host templates |
+| `gallery/host/media.c` | JNI adapters between MediaPlan and Blood exports, viewer entry point |
+
+## Blood sources under gallery/src/
+
+| File | Responsibility |
+| --- | --- |
+| `package.blood`, `main.blood`, `model.blood` | Package definition, messages and update logic, shared state and constants |
+| `ui/gallery_screen.blood` | Screen and content composition |
+| `ui/header.blood`, `ui/bottom_bar.blood` | Header and tab navigation |
+| `ui/menu.blood`, `ui/selection.blood` | Menus, grid options and selection UI |
+| `ui/icons.blood`, `ui/shade.blood` | Icon drawing and header shading |
+| `ui/viewer.blood`, `ui/viewer_controls.blood`, `ui/calendar.blood` | Viewer overlay, actions and date picker |
+| `media/index.blood` | Sorting, incremental indexing, row offsets, folder ordering and eviction |
+| `media/membership.blood` | Experimental flat folder membership planner |
+| `media/changes.blood`, `media/favourites.blood` | Media change batching and favourite overrides |
+| `media/files.blood`, `media/previews.blood` | Image fitting, filename and batch year validation, thumbnail budgets, retention and prefetch |
+| `motion/gestures.blood`, `motion/transitions.blood` | Viewer gestures and paging, transition frames and root tab swipe rules |
+
+## Android adapters under gallery/android/
+
+| File | Responsibility |
+| --- | --- |
+| `MediaStoreBridge.java` | Provider queries, observers and recycled lists. FolderLookup groups records, MediaIndex stores scans and MediaPlan declares JNI methods |
+| `GalleryPager.java` | Retained Photos and Folders views, touch dispatch, readiness and animation clock |
+| `GridSelection.java`, `TimelineScroll.java` | Selection touch handling and timeline scrubber |
+| `AndroidActions.java`, `BatchActions.java` | Viewer file operations, Android intents and multi-item actions |
+| `FolderSheet.java` | Destination picker and lazy covers |
+| `BitmapBridge.java` | Bitmap loading, caching and folder transitions |
+| `Playback.java`, `VideoBridge.java` | Player integration and viewer activity |
+
+## Standalone checks under gallery/tests/
+
+- `IndexBench.java` exercises indexing and rows. `FolderBench.java` compares grouping and checks cache reuse. `BurstBench.java` checks change batches. Compile the latter two with IndexBench.
+- `ViewerChecks.java` covers viewer and pager behaviour. `SelectionBench.java` covers grid selection. `ResourceChecks.java` checks row offsets and resource handling.
