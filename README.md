@@ -32,11 +32,7 @@ Android 10+ · ARM64
 
 ## Overview
 
-**Gallery** is a native Android photo and video browser whose core state, UI composition, media indexing, and gesture logic are written in [Blood](https://github.com/anomalyco/blood), paired with a lightweight C/JNI bridge and thin Android platform adapters.
-
-It is engineered with constrained hardware in mind—specifically - by keeping caches bounded, recycling visible timeline rows, avoiding per-frame allocations, and batching work across JNI.
-
-> **No Gradle, Node.js, Expo, or Metro required.** Builds run directly through Blood Native's standalone Android host to produce a signed APK.
+**Gallery** is a lightweight, high-performance Android app written in [Blood](https://github.com/anomalyco/blood), with built-in photo and video editing.
 
 ---
 
@@ -261,7 +257,7 @@ Keep signing keys and passwords strictly local (`.keystore` and `.jks` files are
 
 ## Upcoming
 
-- [x] Image and video editor.
-      Wallpaper and contact avatar application support.
-      Improvement on Image loading and caching of media
-      Migration of adaptors to blood
+- [x] Edit photos and videos.
+- [ ] Set photos as wallpapers or contact pictures.
+- [ ] Improve image loading and media caching.
+- [ ] Migrate Android adapters to Blood.
