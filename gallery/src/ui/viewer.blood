@@ -18,7 +18,7 @@ pub fn draw_viewer(s: State, mut v: native.View<Msg>) {
         v.native("bridge","ViewerBridge","{\"action\":$action,\"seq\":$seq,\"blocked\":$blocked}",native.Style { position: .Absolute, width: 1.0, height: 1.0 }) { v =>
             v.on_event("onViewerItem") { move e => .ViewerItemChanged(e.body.clone()) }
         }
-        viewer_bars(mut v,item)
+        if s.viewer_panel == "editor" { editor(mut v,s) } else { viewer_bars(mut v,item) }
         if s.in_folder() {
             v.col("album",native.Style { position: .Absolute, left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, background: theme.paper, padding_bottom: v.env.bottom }) { v =>
                 gallery_content(mut v,s)
@@ -49,7 +49,7 @@ pub fn draw_viewer(s: State, mut v: native.View<Msg>) {
         }
         if s.viewer_panel == "adjust" {
             viewer_calendar(mut v,s)
-        } else if !s.viewer_panel.is_empty() {
+        } else if !s.viewer_panel.is_empty() && s.viewer_panel != "editor" {
             viewer_panel(mut v,s,left,right,bottom)
         }
     }

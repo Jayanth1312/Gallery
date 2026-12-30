@@ -17,7 +17,9 @@ $android = "$root/blood-native/standalone/android"
 New-Item -ItemType Directory -Force $lib | Out-Null
 Set-Location $out
 New-Item -ItemType Directory -Force ./classes,./assets,./project/.blood-native,./layout | Out-Null
-Copy-Item "$root/blood-native/standalone/layout/src","$root/blood-native/standalone/layout/workspace.blood" ./layout -Recurse -Force
+$bloodVersion = '0.0.28'
+Copy-Item "$root/blood-native/standalone/layout/src" ./layout -Recurse -Force
+'Workspace { members: ["src"], toolchain: "' + $bloodVersion + '" }' | Set-Content ./layout/workspace.blood
 if ($App -eq 'gallery') {
     # UI files belong to app. Native exports compile in the host package.
     New-Item -ItemType Directory -Force ./project/src | Out-Null
@@ -27,7 +29,7 @@ if ($App -eq 'gallery') {
     Copy-Item "$root/$App/src" ./project -Recurse -Force
 }
 Copy-Item "$root/blood-native/blood/native","$root/blood-native/standalone/host" ./project/.blood-native -Recurse -Force
-'Workspace { members: ["src", ".blood-native/native", ".blood-native/host"], toolchain: "0.0.25" }' | Set-Content ./project/workspace.blood
+'Workspace { members: ["src", ".blood-native/native", ".blood-native/host"], toolchain: "' + $bloodVersion + '" }' | Set-Content ./project/workspace.blood
 Set-Location ./project
 $galleryBridge = @()
 if ($App -eq 'gallery') {
@@ -42,7 +44,7 @@ if ($App -eq 'gallery') {
     $package = './.blood-native/host/package.blood'
     $source = Get-Content $package -Raw
     if (!$source.Contains('"bn_wave"')) { throw 'Missing Blood host export hook' }
-    $source.Replace('"bn_wave"', '"bn_wave", "gallery_horizontal", "gallery_destination", "gallery_membership", "gallery_index", "gallery_append", "gallery_offsets", "gallery_budget", "gallery_gesture", "gallery_page", "gallery_retention", "gallery_previews", "gallery_preview_side", "gallery_crop_size", "gallery_fit", "gallery_valid_name", "gallery_valid_year", "gallery_changes", "gallery_stars", "gallery_row", "gallery_evict", "gallery_folders", "gallery_patch", "gallery_star_set", "gallery_motion", "gallery_viewer_open"') | Set-Content $package
+    $source.Replace('"bn_wave"', '"bn_wave", "gallery_looks", "gallery_horizontal", "gallery_destination", "gallery_membership", "gallery_index", "gallery_append", "gallery_offsets", "gallery_budget", "gallery_gesture", "gallery_page", "gallery_retention", "gallery_previews", "gallery_preview_side", "gallery_crop_size", "gallery_fit", "gallery_valid_name", "gallery_valid_year", "gallery_changes", "gallery_stars", "gallery_row", "gallery_evict", "gallery_folders", "gallery_patch", "gallery_star_set", "gallery_motion", "gallery_viewer_open"') | Set-Content $package
     $galleryBridge = @("$root/gallery/host/media.c")
 }
 blood check app
@@ -55,27 +57,31 @@ Set-Location $out
 Copy-Item "$android/ZXing-LICENSE.txt" ./assets
 python "$root/blood-native/standalone/package.py" android "$root/$App" $out
 $manifest = Get-Content ./AndroidManifest.xml -Raw
+$mediaJars = @()
 $resourceArgs = @()
 if ($App -eq 'gallery') {
     & "$tools/aapt2.exe" compile --dir "$root/gallery/res" -o ./gallery-res.zip
     $resourceArgs = @('--java','./generated','--custom-package','dev.bloodnative.tour','./gallery-res.zip')
+    . "$root/gallery/media3.ps1"
     . "$root/gallery/prepare.ps1"
 }
 $manifest.Replace('bloodtour',"plasma$App").Replace('Blood Tour',$label) | Set-Content ./AndroidManifest.xml
 & "$tools/aapt2.exe" link -I $platform --manifest ./AndroidManifest.xml --rename-manifest-package "dev.bloodnative.plasma.$App" -A ./assets -o ./unsigned.apk @resourceArgs
 $sourceDir = if ($App -eq 'gallery') { "$out/java" } else { "$android/src/dev/bloodnative/tour" }
 $sources = (Get-ChildItem "$sourceDir/*.java").FullName
-if ($App -eq 'gallery') { $sources += "$out/generated/dev/bloodnative/tour/R.java" }
+if ($App -eq 'gallery') { $sources += "$out/generated/dev/bloodnative/tour/R.java","$out/generated/androidx/media3/exoplayer/R.java","$out/generated/androidx/media3/effect/R.java" }
 $javacArgs = @('--release','11','-encoding','UTF-8')
 if ($Release) { $javacArgs += '-g:none' }
 $classDir = if ($App -eq 'gallery') { './bridge-classes' } else { './classes' }
 New-Item -ItemType Directory -Force $classDir | Out-Null
-javac @javacArgs -classpath "$platform;$jar" -d $classDir $sources
+$compilePath=(@($platform,$jar)+$mediaJars) -join ';'
+javac @javacArgs -classpath $compilePath -d $classDir $sources
 jar cf ./host.jar -C $classDir .
 $d8Args = @('--min-api','28','--lib',$platform,'--output','./apk')
 if ($Release) { $d8Args += '--release' }
-& "$tools/d8.bat" @d8Args $jar ./host.jar
-jar uf ./unsigned.apk -C ./apk classes.dex -C ./apk lib
+& "$tools/d8.bat" @d8Args $jar ./host.jar @mediaJars
+$dexArgs=foreach($dex in Get-ChildItem ./apk/classes*.dex){'-C';'./apk';$dex.Name}
+jar uf ./unsigned.apk @dexArgs -C ./apk lib
 & "$tools/zipalign.exe" -f 4 ./unsigned.apk ./aligned.apk
 if ($Release) {
     $ks = if ($env:GALLERY_KEYSTORE) { $env:GALLERY_KEYSTORE } else { "$out/release.keystore" }

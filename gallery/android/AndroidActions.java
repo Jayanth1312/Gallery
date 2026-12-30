@@ -350,6 +350,10 @@ final class AndroidActions extends FrameLayout {
     }
 
     boolean back() {
+        if(editor!=null && editor.isAttachedToWindow()){
+            editor.event.accept("cancel",0);
+            return true;
+        }
         if (engine.back()) return true;
         if (!infoVisible()) return false;
         if (showingInfo) toggleInfo();
@@ -574,10 +578,19 @@ final class AndroidActions extends FrameLayout {
         }
     }
 
+    private EditorStage editor;
+    EditorStage editor(String looks,java.util.function.BiConsumer<String,Integer> event) {
+        EditorStage stage=new EditorStage(activity,uri,video,looks,event);
+        editor=stage;
+        stage.onClose=()->{ if(editor==stage) editor=null; };
+        return stage;
+    }
+
     private void perform(String action) {
         if (action.startsWith("date/")) { adjustDate(action); return; }
         switch (action) {
             case "back": activity.onBackPressed(); break;
+            case "save_copy": if(editor!=null && editor.isAttachedToWindow()) editor.save(); break;
             case "share": share(false); break;
             case "lens": share(true); break;
             case "star": favourite(); break;

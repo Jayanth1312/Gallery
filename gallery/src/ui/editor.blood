@@ -1,0 +1,53 @@
+namespace app
+
+pub fn State.can_export(s: State) -> bool {
+    s.edit_ready && (s.edit_range || (!s.media.movie && (s.edit_auto || s.edit_turns != 0 || s.edit_look != 0)))
+}
+
+priv fn tool(mut v: native.View<Msg>, key: str, title: str, icon: str, active: bool) {
+    v.row(key,native.Style { flex: 1.0, height: 44.0, radius: 12.0, background: if active { native.rgb(0x23477C) } else { native.rgb(0x212121) }, align: .Center, justify: .Center, press_opacity: 0.6 }) { v =>
+        v.label(title)
+        v.on_press(.ViewerAction(key.clone()))
+        draw_stroke_icon(mut v,"glyph",icon,20.0,1.7,native.WHITE)
+        v.space("gap",native.Style { width: 6.0 })
+        v.text("text",title,native.Style { color: native.WHITE, font_size: 15.0 })
+    }
+}
+
+pub fn editor(mut v: native.View<Msg>, s: State) {
+    let turns = s.edit_turns
+    let crop = s.edit_crop
+    let auto = s.edit_auto
+    let look = s.edit_look
+    let enabled = s.can_export()
+    let names = "None|Vivid|Playa|Honey|Isla|Desert|Clay|Palma|Blush|Alpaca|Modena|West|Metro|Reel|Bazaar|Ollie|Onyx|Eiffel|Vogue|Vista"
+    let props = "{\"turns\":$turns,\"crop\":$crop,\"auto\":$auto,\"look\":$look,\"looks\":\"$names\"}"
+    v.col("editor",native.Style { position: .Absolute, left: 0.0, top: 0.0, right: 0.0, bottom: 0.0, background: if s.media.movie { native.CLEAR } else { native.BLACK }, padding_top: v.env.top, padding_bottom: v.env.bottom }) { v =>
+        v.native("preview","EditorStage",props,native.Style { flex: 1.0 }) { v =>
+            v.on_event("onEditor") { move e => .EditorEvent(e.body.clone()) }
+        }
+        if !s.media.movie {
+            v.row("tools",native.Style { position: .Absolute, left: v.env.left+12.0, right: v.env.right+12.0, bottom: v.env.bottom+154.0, height: 44.0 }) { v =>
+                tool(mut v,"rotate","Rotate","M4,9A8,8 0,1 1,4,15 M4,3V9H10",false)
+                v.space("a",native.Style { width: 8.0 })
+                tool(mut v,"crop","Crop","M6,2V18H22 M2,6H18V22",crop)
+                v.space("b",native.Style { width: 8.0 })
+                tool(mut v,"auto","Auto","M3,19L15,7L18,10L6,22Z M12,10L15,13 M7,2V8 M4,5H10 M20,2V6 M18,4H22 M19,14V20 M16,17H22",auto)
+            }
+        }
+        v.row("bar",native.Style { height: 60.0, background: native.BLACK, padding_x: 16.0, align: .Center }) { v =>
+            v.col("cancel",native.Style { height: 48.0, padding_x: 20.0, justify: .Center }) { v =>
+                v.label("Cancel")
+                v.on_press(.ViewerAction("cancel"))
+                v.text("text","Cancel",native.Style { color: native.WHITE, font_size: 16.0 })
+            }
+            v.space("gap",native.Style { flex: 1.0 })
+            v.col("save",native.Style { height: 44.0, radius: 13.0, padding_x: 30.0, justify: .Center, background: native.rgb(0x212121) }) { v =>
+                v.label("Save copy")
+                if enabled { v.on_press(.ViewerAction("save_copy")) }
+                v.text("text","Save copy",native.Style { color: if enabled { native.WHITE } else { native.rgb(0x707070) }, font_size: 16.0 })
+            }
+        }
+    }
+    v.on_back(.DismissMenu)
+}

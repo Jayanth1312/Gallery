@@ -9,8 +9,17 @@ priv fn before(data: [i64], a: i32, b: i32, oldest: bool, folders: bool) -> bool
     let right = data[y + 1]
     if left == right {
         if folders { return data[x + 4] <= data[y + 4] }
-        let i = data[x]
-        let j = data[y]
+        // On timeline rows the upper flag bits hold the position in an edit
+        // group. Slot 5 is its signed source ID. Unrelated ties keep ID order.
+        let ax = data[x+4] >> 8
+        let by = data[y+4] >> 8
+        let i = if ax > 0 { data[x+5] } else { data[x] }
+        let j = if by > 0 { data[y+5] } else { data[y] }
+        if i == j && ax != by {
+            if ax == 0 { return false }
+            if by == 0 { return true }
+            return ax < by
+        }
         if (i < 0) != (j < 0) { return i >= 0 }
         // DATE_ADDED can be identical for several shots in the same second.
         if oldest { return if i < 0 { i >= j } else { i <= j } }
@@ -63,20 +72,35 @@ pub fn gallery_index(data: [i64], mut order: [i32], mut totals: [i64], mask: i32
     let n = data.len / 6
     let folders = totals.len > 0
     let used: u64 = 0
-    if (folders && order.len < totals.len / 3) || (!folders && order.len < n) { return 0 }
+    // The optional final two triples are pinned Recent and Videos summaries.
+    let pinned = folders && (mask & 64) != 0
+    if pinned && totals.len < 6 { return 0 }
+    let physical = if pinned { totals.len - 6 } else { totals.len }
+    if (folders && order.len < physical / 3) || (!folders && order.len < n) { return 0 }
     if folders {
         for i in 0..totals.len { totals[i] = 0 }
         for i in 0..n {
             let at = i * 6
             let dir = data[at + 4].to_u64() * 3
-            if dir + 2 >= totals.len { return 0 }
+            if dir + 2 >= physical { return 0 }
             if totals[dir + 1] == 0 || data[at + 1] > data[totals[dir].to_u64() * 6 + 1] {
                 totals[dir] = i.to_i64()
             }
             totals[dir + 1] += 1
             totals[dir + 2] += data[at + 5]
+            if pinned {
+                let groups: u64 = if data[at] < 0 { 2 } else { 1 }
+                for group in 0..groups {
+                    let base = physical + 3 * group
+                    if totals[base+1] == 0 || data[at+1] > data[totals[base].to_u64()*6+1] {
+                        totals[base] = i.to_i64()
+                    }
+                    totals[base+1] += 1
+                    totals[base+2] += data[at+5]
+                }
+            }
         }
-        for d in 0..totals.len / 3 {
+        for d in 0..physical / 3 {
             if totals[d * 3 + 1] > 0 {
                 order[used] = totals[d * 3].to_i32()
                 used += 1
@@ -359,4 +383,36 @@ test "folder sort modes use recent order for equal labels" {
     assert out[0] == 2 && out[1] == 1
     assert gallery_folders(keys.view_of(),mut out.items.slice_mut(0,6),100) == 3
     assert out[0] == 0 && out[1] == 1 && out[2] == 2
+}
+
+test "pinned albums span physical directories without changing their order" {
+    let data: Vec<i64> = [1,10,0,0,0,50, -2,20,0,0,1,60, 3,30,0,0,1,70]
+    let totals = Vec.filled<i64>(12,0)
+    let order = Vec.filled<i32>(4,0)
+    assert gallery_index(data.view_of(),mut order.items.slice_mut(0,4),mut totals.items.slice_mut(0,12),64,0) == 2
+    assert totals[6] == 2 && totals[7] == 3 && totals[8] == 180
+    assert totals[9] == 1 && totals[10] == 1 && totals[11] == 60
+}
+
+test "edited copies stay just before their source among same-time ties in either direction" {
+    // 8 and 9 are photos. Negative IDs are videos. Two edits belong to -4.
+    let data: Vec<i64> = [
+        8,300,0,0,1,0, 9,300,0,0,1,0, -4,300,0,0,2,0, -6,300,0,0,2,0,
+        -12,300,0,0,514,-4, 17,300,0,0,257,8, -15,300,0,0,258,-4
+    ]
+    let totals = Vec.filled<i64>(0,0)
+    let order = Vec.filled<i32>(14,0)
+    for oldest in [0i32,1] {
+        assert gallery_index(data.view_of(),mut order.items.slice_mut(0,14),mut totals.items.slice_mut(0,0),0,oldest) == 7
+        for i in 0..7 {
+            if order[i] == 0 { assert i > 0 && order[i-1] == 5 }
+            if order[i] == 2 { assert i >= 2 && order[i-1] == 4 && order[i-2] == 6 }
+        }
+    }
+    // Already visible video prefix before the second edit arrived.
+    order[0] = 3
+    order[1] = 4
+    order[2] = 2
+    assert gallery_append(data.view_of(),mut order.items.slice_mut(0,14),6,3,2,0) == 4
+    assert order[1] == 6 && order[2] == 4 && order[3] == 2
 }

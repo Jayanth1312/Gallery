@@ -223,6 +223,12 @@ pub struct State {
     pub edit_name: str = ""
     pub editing_time: bool = false
     pub viewer_panel: str = ""
+    pub edit_turns: i32 = 0
+    pub edit_look: i32 = 0
+    pub edit_auto: bool = false
+    pub edit_crop: bool = false
+    pub edit_range: bool = false
+    pub edit_ready: bool = false
     pub viewer_action: str = ""
     pub viewer_seq: u32 = 0
     pub tab: Tab = .Photos

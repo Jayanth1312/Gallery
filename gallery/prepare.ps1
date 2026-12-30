@@ -23,6 +23,8 @@ Update-GalleryHost ./java/Renderer.java 'case "ExpoVideo": return new Film(n);' 
                 Boolean.TRUE.equals(n.props.get("years")),num(n,"positionIndex",0),
                 step -> send(n,"topCalendarPick","count",step));
             case "ViewerLayer": return ((AndroidActions)root).layer(str(n,"name"));
+            case "EditorStage": return ((AndroidActions)root).editor(str(n,"looks"),
+                (kind,value) -> send(n,"topEditor","kind",kind,"count",value));
             case "ViewerBridge": return new View(context);
             case "ExpoVideo": return new Film(n);'
 Update-GalleryHost ./java/Renderer.java 'appearance(n,v);' 'appearance(n,v);
@@ -30,6 +32,9 @@ Update-GalleryHost ./java/Renderer.java 'appearance(n,v);' 'appearance(n,v);
             v.setElevation(px(5));
             v.setClipToOutline(true);
         }
+        if (v instanceof EditorStage) ((EditorStage)v).event=(kind,value)->send(n,"topEditor","kind",kind,"count",value);
+        if (v instanceof EditorStage) ((EditorStage)v).sync(num(n,"turns",0),num(n,"look",0),
+            Boolean.TRUE.equals(n.props.get("auto")),Boolean.TRUE.equals(n.props.get("crop")));
         if ("ViewerBridge".equals(n.kind)) ((AndroidActions)root).connect(n.id,num(n,"seq",0),str(n,"action"),Boolean.TRUE.equals(n.props.get("blocked")));'
 Update-GalleryHost ./java/Renderer.java 'case "ExpoVideo": return new Film(n);' 'case "MediaStoreBridge":
                 if (context instanceof MainActivity) {
@@ -120,7 +125,7 @@ $manifest = $manifest.Replace('<application ', '<uses-permission android:name="a
   <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
   <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
   <application android:icon="@mipmap/gallery" android:roundIcon="@mipmap/gallery" ').Replace('<activity android:name=".MainActivity"', '<activity android:name="dev.bloodnative.tour.VideoBridge" android:exported="false" android:theme="@style/GalleryViewer"/>
-    <activity android:name=".MainActivity" android:launchMode="singleTop"')
+    <activity android:name=".MainActivity"')
 
 Update-GalleryHost ./java/Renderer.java 'View view = views.remove(id);' 'View view = views.remove(id);
         if (view instanceof MediaStoreBridge && root instanceof AndroidActions)

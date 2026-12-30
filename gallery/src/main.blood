@@ -11,6 +11,7 @@ pub enum Msg {
     CalendarPick(str)
     GridCommand(str)
     ViewerItemChanged(str)
+    EditorEvent(str)
     ViewerAction(str)
     CalendarDay(i32,i32)
     MonthStep(i32)
@@ -125,7 +126,36 @@ pub fn on(mut s: State, move msg: Msg, mut cmds: native.Cmds<Msg>) {
             s.view_month = next
             s.calendar_menu = 0
         }
+        .EditorEvent(body) => {
+            if s.viewer_panel != "editor" { return }
+            let e = std.json.decode<GridEvent>(body) catch { _ => return }
+            if e.kind == "saved" || e.kind == "failed" || e.kind == "cancel" { s.viewer_panel = "" }
+            if e.kind == "ready" { s.edit_ready = true }
+            if e.kind == "range" { s.edit_range = e.count != 0 }
+            if e.kind == "look" && e.count >= 0 && e.count < 20 { s.edit_look = e.count.to_i32() }
+        }
         .ViewerAction(action) => {
+            if action == "edit" && !s.media.trash {
+                s.viewer_panel = "editor"
+                s.edit_turns = 0
+                s.edit_look = 0
+                s.edit_auto = false
+                s.edit_crop = false
+                s.edit_range = false
+                s.edit_ready = false
+                return
+            }
+            if s.viewer_panel == "editor" {
+                if action == "cancel" { s.viewer_panel = "" }
+                else if action == "rotate" { s.edit_turns = (s.edit_turns+1)%4 }
+                else if action == "crop" { s.edit_crop = !s.edit_crop }
+                else if action == "auto" { s.edit_auto = !s.edit_auto }
+                else if action == "save_copy" && s.can_export() {
+                    s.viewer_action = move action
+                    s.viewer_seq += 1
+                }
+                return
+            }
             if action == "album" && !s.media.trash && !s.media.folder_key.is_empty() {
                 s.folder = s.media.folder_key.clone()
                 s.tab = .Folders
@@ -500,4 +530,42 @@ test "capture action only shown for playable media outside Bin" {
     t.view_event("viewer/bridge","onViewerItem","{\"movie\":true}")
     t.tap("viewer/header/capture")
     assert t.prop("viewer/bridge","action") == "capture"
+}
+
+test "photo tools and movie editor only save actual changes" {
+    let env = native.Env { platform: .Android, os: 34, width: 412.0, height: 915.0 }
+    let t = native.Test.open_in<State, Msg>(State { viewer: true }, env, draw, on)
+    t.tap("viewer/footer/actions/edit")
+    assert t.has("viewer/editor/tools/auto") && t.has("viewer/editor/tools/crop")
+    t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"ready\"}")
+    t.tap("viewer/editor/tools/auto")
+    assert t.prop("viewer/editor/preview","auto") == "true"
+    t.tap("viewer/editor/tools/rotate")
+    assert t.prop("viewer/editor/preview","turns") == "1"
+    t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"look\",\"count\":19}")
+    assert t.prop("viewer/editor/preview","look") == "19"
+    t.tap("viewer/editor/bar/save")
+    assert t.prop("viewer/bridge","action") == "save_copy"
+    t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"cancel\"}")
+    assert !t.has("viewer/editor")
+    t.view_event("viewer/bridge","onViewerItem","{\"token\":2,\"movie\":true}")
+    t.tap("viewer/footer/actions/edit")
+    assert t.has("viewer/editor/preview") && !t.has("viewer/editor/tools")
+    t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"ready\"}")
+    t.view_event("viewer/editor/preview","onEditor","{\"kind\":\"range\",\"count\":1}")
+    t.tap("viewer/editor/bar/save")
+    assert t.prop("viewer/bridge","seq") == "2"
+    t.tap("viewer/editor/bar/cancel")
+    assert t.has("viewer/footer")
+}
+
+test "virtual folders keep navigation inside Folders" {
+    let t = open_gallery()
+    t.tap("root/gallery/photos/tabs/Folders")
+    for name in ["Recent","Videos"] {
+        t.view_event("root/gallery/photos/timeline", "onGalleryState", "{\"kind\":\"open_folder\",\"folder\":\":$name\"}")
+        assert t.text("root/gallery/photos/header/titles/title") == name
+        t.back()
+        assert t.text("root/gallery/photos/header/titles/title") == "Folders"
+    }
 }

@@ -8,7 +8,7 @@ priv fn viewer_button(mut v: native.View<Msg>, key: str, label: str, path: str, 
     }) { v =>
         v.label(label)
         if key == "more" { v.on_press(.ToggleMenu(.More)) }
-        else if key != "edit" { v.on_press(.ViewerAction(key.clone())) }
+        else { v.on_press(.ViewerAction(key.clone())) }
         if key == "back" {
             draw_back_icon(mut v, "icon", 24.0, theme.ink)
         } else if key == "more" {

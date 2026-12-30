@@ -30,6 +30,7 @@ final class BitmapBridge {
     private final Map<String,Job> jobs = new HashMap<>();
     final boolean constrained;
     private int viewport;
+    private int zoomGeneration;
     private volatile boolean flinging;
     private int[] order = new int[0];
     private long diskBytes = -1;
@@ -72,17 +73,31 @@ final class BitmapBridge {
     // Zoom is speculative. Don't prune the visible list's outstanding reads.
     void warmZoom(List<Row> lines, MediaStoreBridge grid) {
         if (closed) return;
+        zoomGeneration++;
         for (Row line:lines) {
             for (Item item:line.items) {
                 if (memory.get(item.key)!=null) continue;
                 Job job = jobs.get(item.key);
                 if (job==null) {
                     job = new Job(item);
+                    job.zoomOnly = true;
                     jobs.put(item.key,job);
                     schedule(job,1);
                 }
                 job.zoomGrid = grid;
+                job.zoomGeneration = zoomGeneration;
             }
+        }
+        // A pinch can cross several stops before a decoder finishes the first.
+        // Preserve visible requests and any work shared with the new stop.
+        Iterator<Job> pending = jobs.values().iterator();
+        while (pending.hasNext()) {
+            Job job = pending.next();
+            if (job.zoomGeneration == zoomGeneration) continue;
+            job.zoomGrid = null;
+            if (!job.zoomOnly) continue;
+            pending.remove();
+            if (!pool.remove(job)) job.cancel.cancel();
         }
     }
 
@@ -91,6 +106,7 @@ final class BitmapBridge {
         if (cached == null) tile.pending(); else tile.display(cached);
         if (cached == null && !closed) {
             Job job = jobs.computeIfAbsent(item.key,k -> new Job(item));
+            job.zoomOnly = false;
             job.targets.add(tile);
             // Let the newest tile jump ahead of the previous viewport's backlog.
             int priority = item.index==0 && !item.cover ? -1 : 0;
@@ -116,9 +132,9 @@ final class BitmapBridge {
 
     void prefetch(List<Row> rows,int first,int count,boolean forward) {
         if (closed) return;
-        int extra=flinging ? 0 : ahead;
-        if (order.length != count + extra) order = new int[count + extra];
-        int used = MediaPlan.previews(order, first, count, rows.size(), forward);
+        // Reuse the largest visible window even as partial rows enter and leave.
+        if (order.length < count + ahead) order = new int[count + ahead];
+        int used = MediaPlan.previews(order, first, count, rows.size(), forward, ahead, flinging);
         viewport++;
         // Stamp outstanding reads in a single pass, without rebuilding a set of keys.
         for (int i=0;i<used;i++) {
@@ -133,6 +149,7 @@ final class BitmapBridge {
                     schedule(job, i < count ? 0 : i-count+1);
                 }
                 job.viewport=viewport;
+                job.zoomOnly=false;
             }
         }
         Iterator<Job> iterator = jobs.values().iterator();
@@ -167,6 +184,8 @@ final class BitmapBridge {
         final Item item;
         final Set<Tile> targets = new HashSet<>();
         MediaStoreBridge zoomGrid;
+        int zoomGeneration;
+        boolean zoomOnly;
         boolean scheduled;
         int retries;
         Job(Item item) { this.item=item; }

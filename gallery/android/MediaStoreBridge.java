@@ -587,9 +587,11 @@ final class MediaStoreBridge extends ListView {
             }
             int lo = (int)position, hi = (int)Math.ceil(position);
             Layout a = layout(lo), b = layout(hi);
-            if (warmed!=hi && hi!=photoLevel) {
-                warmed = hi;
-                previews.warmZoom(b.lines,MediaStoreBridge.this);
+            int next = position < photoLevel ? lo : hi;
+            if (warmed!=next) {
+                warmed = next;
+                previews.warmZoom(next==photoLevel ? Collections.emptyList() :
+                        (next==lo ? a : b).lines,MediaStoreBridge.this);
             }
             float t = position-lo;
             float cell = a.side+(b.side-a.side)*t;
@@ -1272,9 +1274,11 @@ final class MediaStoreBridge extends ListView {
     private void readCollections(int access,MediaIndex.Scan scan,CancellationSignal signal,
                                  boolean trash,String path,long[] ids) {
         signal.throwIfCanceled();
+        boolean videosOnly = ":Videos".equals(path);
+        if (videosOnly || ":Recent".equals(path)) path=null;
         Map<String,?> dates=captureDates.snapshot(activity);
         try {
-            if ((access & 5)!=0) read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,false,scan,signal,trash,path,ids,dates);
+            if (!videosOnly && (access & 5)!=0) read(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,false,scan,signal,trash,path,ids,dates);
             if ((access & 6)!=0) read(MediaStore.Video.Media.EXTERNAL_CONTENT_URI,true,scan,signal,trash,path,ids,dates);
         } finally {
             // Keep partial results consistent if the second collection fails.
@@ -1356,12 +1360,21 @@ final class MediaStoreBridge extends ListView {
                 long modified = c.getLong(2);
                 long taken = c.getLong(1);
                 long date = taken > 0 ? taken : Math.max(0, modified > 0 ? modified : c.getLong(3)) * 1000;
+                long detail = size < 0 ? 0 : c.getLong(size);
                 if (!dates.isEmpty()) {
-                    Object override = dates.get(Long.toString(id));
+                    String key=Long.toString(id);
+                    Object override = dates.get(key);
                     if (override instanceof Long) date = (Long)override;
+                    if (!scan.cards && !trash) {
+                        CaptureDates.Edit edit=captureDates.edits.get(key);
+                        if (edit!=null) {
+                            flags |= edit.rank << 8;
+                            detail=edit.root;
+                        }
+                    }
                 }
                 scan.add(id, date, modified,
-                    duration < 0 ? 0 : c.getLong(duration), flags, size < 0 ? 0 : c.getLong(size));
+                    duration < 0 ? 0 : c.getLong(duration), flags, detail);
             }
         }
     }
@@ -1438,7 +1451,7 @@ final class MediaStoreBridge extends ListView {
                 if (closed || binCount==total) return;
                 binCount=total;
                 if (page==1 && !inFolder() && getFirstVisiblePosition()==0 && getChildAt(0) instanceof LinearLayout) {
-                    View button=((LinearLayout)getChildAt(0)).getChildAt(2);
+                    View button=((LinearLayout)((LinearLayout)getChildAt(0)).getChildAt(0)).getChildAt(2);
                     if (button instanceof BinButton) button.invalidate();
                 }
             });
@@ -1466,7 +1479,14 @@ final class MediaStoreBridge extends ListView {
         links.addView(shortcut("Favourites", R.drawable.view_star, 3));
         links.addView(new Space(activity), dp(14), 1);
         links.addView(shortcut("Bin", R.drawable.view_delete, 2));
-        return links;
+        LinearLayout header = new LinearLayout(activity);
+        header.setOrientation(LinearLayout.VERTICAL);
+        links.setPadding(dp(8),0,dp(8),dp(14));
+        header.addView(links);
+        LinearLayout pinned = new LinearLayout(activity);
+        for (int i=0;i<2;i++) pinned.addView(new Card(),new LinearLayout.LayoutParams(0,-2,1));
+        header.addView(pinned);
+        return header;
     }
 
     private TextView shortcut(String title, int icon, int target) {
@@ -1506,14 +1526,21 @@ final class MediaStoreBridge extends ListView {
         public View getView(int i, View old, ViewGroup parent) {
             // Use the leading spacer so folder indices and saved scroll positions stay unchanged.
             if (getItemViewType(i) == 4) {
-                LinearLayout links = old == null ? shortcuts() : (LinearLayout) old;
-                links.setPadding(dp(16), headerHeight + dp(6), dp(16), dp(14));
+                LinearLayout header = old == null ? shortcuts() : (LinearLayout) old;
+                header.setPadding(dp(8), headerHeight + dp(6), dp(8), dp(14));
+                LinearLayout links=(LinearLayout)header.getChildAt(0);
+                LinearLayout pinned=(LinearLayout)header.getChildAt(1);
+                Row albums=getItem(0);
+                pinned.setVisibility(albums.folders.isEmpty() ? GONE : VISIBLE);
+                for(int j=0;j<albums.folders.size();j++)
+                    ((Card)pinned.getChildAt(j)).bind(albums.folders.get(j),
+                        j<albums.items.size() ? albums.items.get(j) : null);
                 if (!Boolean.valueOf(dark).equals(links.getTag())) {
                     styleShortcut((TextView) links.getChildAt(0));
                     styleShortcut((TextView) links.getChildAt(2));
                     links.setTag(dark);
                 }
-                return links;
+                return header;
             }
             Row row = getItem(i);
             if (i == 0 || i == rows.size() - 1) {
@@ -1612,6 +1639,10 @@ final class MediaStoreBridge extends ListView {
 
     // Resolve the destination after ListView has restored its scroll anchor.
     private View destination(Uri media, String path) {
+        if (path != null && path.startsWith(":")) {
+            View pinned=findViewWithTag(path);
+            if (pinned instanceof Card) return ((Card)pinned).cover;
+        }
         for (int i = 0; i < getChildCount(); i++) {
             View row = getChildAt(i);
             if (!(row instanceof LinearLayout)) continue;
@@ -1656,9 +1687,9 @@ final class MediaStoreBridge extends ListView {
         return new Rect(xy[0], xy[1], xy[0]+tile.getWidth()-1, xy[1]+tile.getHeight()-1);
     }
 
-    void reveal(MediaIndex album, int index) {
+    void reveal(Uri target, MediaIndex album, int index) {
         if (!(rows instanceof MediaIndex) || !isAttachedToWindow()) return;
-        View tile = destination(album.uri(index), null);
+        View tile = destination(target, null);
         if (tile != null) {
             Rect box = new Rect();
             tile.getDrawingRect(box);
@@ -1666,8 +1697,8 @@ final class MediaStoreBridge extends ListView {
             if (box.top >= headerHeight && box.bottom <= getHeight()-footerHeight) return;
         }
         MediaIndex displayed = (MediaIndex)rows;
-        int row = displayed == album ? album.rowFor(index)
-            : displayed.locate(album.uri(index).toString(),false,-1);
+        int row = displayed == album && index>=0 ? album.rowFor(index)
+            : displayed.locate(target.toString(),false,-1);
         if (row <= 0) return;
         setSelectionFromTop(row, Math.max(headerHeight, getHeight()/2-getWidth()/displayed.columns/2));
     }
@@ -1939,7 +1970,7 @@ final class MediaIndex extends AbstractList<Row> {
     final String summary;
     private int dateSlot = -1;
     private String dateText;
-    final Row notice, empty;
+    final Row notice, empty, pinned;
     private final ZoneId zone = ZoneId.systemDefault();
     private final int year = LocalDate.now(zone).getYear();
     private final DateTimeFormatter recent = DateTimeFormatter.ofPattern("d MMM");
@@ -1980,15 +2011,29 @@ final class MediaIndex extends AbstractList<Row> {
         first = notice == null ? 1 : 2;
         names = new String[scan.directories.size()];
         scan.directories.forEach((name,id) -> names[id] = name);
-        totals = new long[names.length * 3];
+        totals = new long[names.length * 3 + (scan.cards ? 6 : 0)];
         int capacity = scan.cards ? names.length : scan.size;
         boolean append = previous != null && scan.appendFrom == previous.scan.size
             && previous.mask == mask && previous.ascending == ascending && !scan.cards;
         int[] work = append ? Arrays.copyOf(previous.order, previous.count + 2*(scan.size-scan.appendFrom))
             : new int[2 * capacity];
-        count = MediaPlan.index(scan.data, scan.size, work, totals, mask, ascending,
+        count = MediaPlan.index(scan.data, scan.size, work, totals, scan.cards ? mask | 64 : mask, ascending,
             append ? scan.appendFrom : -1, append ? previous.count : 0);
         order = Arrays.copyOf(work, count);
+        pinned = scan.cards ? new Row(2,true) : SPACE;
+        if (scan.cards) {
+            for (int n=0;n<2;n++) {
+                int p=(names.length+n)*3;
+                int amount=(int)totals[p+1];
+                pinned.folders.add(new Folder(n==0 ? ":Recent" : ":Videos",amount,totals[p+2]));
+                if (amount==0) continue;
+                int at=(int)totals[p]*STRIDE;
+                long id=scan.data[at];
+                Uri uri=ContentUris.withAppendedId(id<0 ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI :
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,Math.abs(id));
+                pinned.items.add(new Item(uri,id<0,scan.data[at+2],0,true,n,MediaStoreBridge.FOLDER_COLUMNS));
+            }
+        }
         // Keep only covers once Blood has computed the folder totals. Retaining
         // every file here would duplicate the Photos scan across tab switches.
         if (scan.cards) {
@@ -2100,6 +2145,7 @@ final class MediaIndex extends AbstractList<Row> {
         videoCount = base.videoCount;
         unlikedCount = base.unlikedCount;
         summary = base.summary;
+        pinned = base.pinned;
         notice = base.notice;
         empty = base.empty;
         names = base.names;
@@ -2189,7 +2235,8 @@ final class MediaIndex extends AbstractList<Row> {
 
     int start(int row) { return offsets[row] < 0 ? ~offsets[row] : offsets[row]; }
     public Row get(int index) {
-        if (index == 0 || index == size()-1) return SPACE;
+        if (index == 0) return pinned;
+        if (index == size()-1) return SPACE;
         if (index < first) return notice;
         if (empty != null) return empty;
         Row cached = window.get(index);
@@ -2229,6 +2276,26 @@ final class CaptureDates {
     private static volatile Object revision = new Object();
     private volatile Object seen;
     private Map<String,?> values;
+    static final class Edit {
+        final long root;
+        final int rank;
+        Edit(long root,int rank){this.root=root;this.rank=rank;}
+    }
+    final Map<String,Edit> edits=new HashMap<>();
+
+    // One list per original. Insert before the particular version being edited.
+    static synchronized void recordCopy(Context context,long source,long copy,long time) {
+        SharedPreferences prefs=context.getSharedPreferences("capture_dates",0);
+        long root=prefs.getLong("root/"+source,source);
+        String key="copies/"+root;
+        ArrayList<String> copies=new ArrayList<>();
+        String current=prefs.getString(key,"");
+        if(!current.isEmpty()) Collections.addAll(copies,current.split(","));
+        int at=copies.indexOf(Long.toString(source));
+        copies.add(at<0 ? copies.size() : at,Long.toString(copy));
+        apply(prefs.edit().putLong(Long.toString(copy),time).putLong("root/"+copy,root)
+            .putString(key,String.join(",",copies)));
+    }
 
     static void apply(SharedPreferences.Editor edit) {
         edit.apply();
@@ -2241,6 +2308,14 @@ final class CaptureDates {
         Object current = revision;
         if (seen!=current) {
             values = context.getSharedPreferences("capture_dates",0).getAll();
+            edits.clear();
+            for(Map.Entry<String,?> entry:values.entrySet()){
+                if(!entry.getKey().startsWith("copies/"))continue;
+                long root=Long.parseLong(entry.getKey().substring(7));
+                int rank=0;
+                for(String copy:((String)entry.getValue()).split(","))
+                    edits.put(copy,new Edit(root,++rank));
+            }
             seen = current;
         }
         return values;
@@ -2354,6 +2429,7 @@ final class MediaPlan {
     static native boolean motion(float[] frame, int op);
     static native boolean gesture(float[] transform);
     static native int retention(int level);
+    static native boolean looks(float[] output,float mean);
     static native int previewSide(int width,int columns);
     static native boolean cropSize(int[] size);
     static native boolean validName(String name);
@@ -2362,6 +2438,7 @@ final class MediaPlan {
     static native int destination(int page, float position, float velocity, float density, boolean interrupted);
     static native boolean membership(long[] library, long[] cards, int records, int[] output);
     static native int page(int index, int count, int delta, int threshold);
-    static native int previews(int[] order, int first, int count, int total, boolean forward);
+    static native int previews(int[] order, int first, int count, int total, boolean forward,
+            int ahead, boolean flinging);
     static native boolean fit(int[] size);
 }

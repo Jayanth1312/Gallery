@@ -216,6 +216,13 @@ final class Playback {
             display(time);
         }
     }
+    void trimMode(boolean active) {
+        if(player!=null)player.setLooping(!active);
+    }
+    void seekTrim(int millis) {
+        if(player!=null)player.seekTo(millis,MediaPlayer.SEEK_CLOSEST);
+        else surface.seekTo(millis);
+    }
     void suspend() { main.removeCallbacks(tick); }
     void resume() {
         if (playing) surface.start();

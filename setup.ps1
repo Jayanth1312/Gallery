@@ -4,7 +4,7 @@
     One-command first-time setup for building Gallery on Windows.
 
 .DESCRIPTION
-    1. Checks required tools (Git, Python 3, Blood 0.0.25, JDK 17).
+    1. Checks required tools (Git, Python 3, Blood 0.0.28, JDK 17).
     2. Detects Android Studio or a standalone Android SDK / sdkmanager.
     3. Installs required Android SDK & NDK packages when sdkmanager is found.
     4. Clones the latest blood-native host checkout.
@@ -18,7 +18,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 Set-Location $root
 
-$BloodVersion       = '0.0.25'
+$BloodVersion       = '0.0.28'
 $BloodNativeRepo    = 'https://github.com/erkamyaman/blood-native.git'
 $ZxingUrl           = 'https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar'
 $ZxingPath          = Join-Path $root '.tools\zxing.jar'

@@ -5,9 +5,10 @@ extern uint32_t gallery_append(const int64_t *, size_t, int32_t *, size_t, uint3
 extern uint32_t gallery_index(const int64_t *, size_t, int32_t *, size_t, int64_t *, size_t, int32_t, int32_t);
 extern uint32_t gallery_offsets(const int32_t *, size_t, int32_t *, size_t, int32_t, int32_t);
 extern uint32_t gallery_budget(int32_t *, size_t);
+extern uint32_t gallery_looks(float *, size_t, float);
 extern uint32_t gallery_gesture(float *, size_t);
 extern int32_t gallery_page(int32_t, int32_t, int32_t, int32_t);
-extern uint32_t gallery_previews(int32_t *, size_t, int32_t, int32_t, int32_t, int32_t);
+extern uint32_t gallery_previews(int32_t *, size_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
 extern uint32_t gallery_fit(int32_t *, size_t);
 
 #define MEDIA(name) Java_dev_bloodnative_tour_MediaPlan_##name
@@ -71,11 +72,11 @@ JNIEXPORT jint JNICALL MEDIA(page)(JNIEnv *env, jclass cls, jint index, jint cou
 }
 
 JNIEXPORT jint JNICALL MEDIA(previews)(JNIEnv *env, jclass cls, jintArray order,
-        jint first, jint count, jint total, jboolean forward) {
+        jint first, jint count, jint total, jboolean forward, jint ahead, jboolean flinging) {
     jsize length = (*env)->GetArrayLength(env, order);
     jint *data = (*env)->GetIntArrayElements(env, order, NULL);
     if (!data) return 0;
-    jint used = gallery_previews(data, length, first, count, total, forward);
+    jint used = gallery_previews(data, length, first, count, total, forward, ahead, flinging);
     (*env)->ReleaseIntArrayElements(env, order, data, 0);
     return used;
 }
@@ -263,4 +264,13 @@ JNIEXPORT jboolean JNICALL MEDIA(cropSize)(JNIEnv *env, jclass cls, jintArray si
     if (!gallery_crop_size(data, 3)) return JNI_FALSE;
     (*env)->SetIntArrayRegion(env, size, 0, 2, data);
     return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL MEDIA(looks)(JNIEnv *env, jclass cls, jfloatArray out, jfloat mean) {
+    jsize n = (*env)->GetArrayLength(env, out);
+    jfloat *v = (*env)->GetFloatArrayElements(env, out, NULL);
+    if (!v) return JNI_FALSE;
+    uint32_t ok = gallery_looks(v, n, mean);
+    (*env)->ReleaseFloatArrayElements(env, out, v, 0);
+    return ok ? JNI_TRUE : JNI_FALSE;
 }

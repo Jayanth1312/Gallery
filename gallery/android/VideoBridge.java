@@ -65,6 +65,44 @@ public final class VideoBridge extends Activity {
     private ScaleGestureDetector pinch;
     private GestureDetector taps;
     private MediaIndex album;
+    // Keep the immutable scan shared with the grid. Only copies made in this
+    // viewer need additional entries while the grid refreshes asynchronously.
+    private final android.util.SparseLongArray copies=new android.util.SparseLongArray();
+    private long singleId;
+
+    private int originalIndex(int logical) {
+        int offset=0;
+        while(offset<copies.size() && copies.keyAt(offset)<logical) offset++;
+        return logical-offset;
+    }
+    private long idAt(int logical) {
+        long copy=copies.get(logical);
+        return copy!=0 ? copy : album==null ? singleId : album.id(originalIndex(logical));
+    }
+    private Uri uriAt(int logical) {
+        long id=idAt(logical);
+        return android.content.ContentUris.withAppendedId(id<0 ?
+            android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI :
+            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,Math.abs(id));
+    }
+
+    void showCopy(long id) {
+        for(int i=copies.size()-1;i>=0 && copies.keyAt(i)>=index;i--){
+            int key=copies.keyAt(i);
+            long value=copies.valueAt(i);
+            copies.removeAt(i);
+            copies.put(key+1,value);
+        }
+        copies.put(index,id);
+        uri=uriAt(index);
+        movie=id<0;
+        position=0;
+        getIntent().setData(uri).putExtra("video",movie);
+        // bind() publishes a new token, dismissing the editor in this window.
+        show(null);
+        dateChanged();
+    }
+
     private Uri uri;
     private int index, position;
     private volatile int generation;
@@ -101,8 +139,22 @@ public final class VideoBridge extends Activity {
         movie = state == null ? getIntent().getBooleanExtra("video",false) : state.getBoolean("video");
         position = state == null ? 0 : state.getInt("position");
         parentGrid = index<0 ? null : origin;
-        album = source.get();
-        if (album != null && (index < 0 || index >= album.count || !uri.equals(album.uri(index)))) album = null;
+        album = index<0 ? null : source.get();
+        if(state!=null){
+            long[] changes=state.getLongArray("viewerCopies");
+            if(changes!=null)for(int i=0;i<changes.length;i+=2)copies.append((int)changes[i],changes[i+1]);
+            singleId=state.getLong("singleId");
+            if(singleId!=0)album=null;
+        }
+        long current=android.content.ContentUris.parseId(uri)*(movie?-1L:1L);
+        int base=originalIndex(index);
+        if(index<0 || (album==null && singleId==0) || base<0 ||
+                base>=(album==null?1:album.count) || idAt(index)!=current){
+            album=null;
+            index=0;
+            singleId=current;
+            copies.clear();
+        }
         FrameLayout root = new FrameLayout(this);
         stage = new FrameLayout(this);
         controls = new AndroidActions(this,getIntent().getBooleanExtra("trash",false),state);
@@ -172,7 +224,7 @@ public final class VideoBridge extends Activity {
     private float infoStart;
 
     boolean touch(MotionEvent e) {
-        if (closing || inAlbum()) return true;
+        if (closing || editing || inAlbum()) return true;
         if (opening) {
             if (motion != null) motion.end();
             else finishOpeningIfWaiting();
@@ -316,12 +368,12 @@ public final class VideoBridge extends Activity {
             resetDrag();
             if (direction == 0) return;
             index = adjacent[direction < 0 ? 0 : 1];
-            uri = album.uri(index);
-            movie = album.id(index)<0;
+            uri = uriAt(index);
+            movie = idAt(index)<0;
             position = 0;
             show(null);
             MediaStoreBridge grid = grid();
-            if (grid != null) grid.reveal(album,index);
+            if (grid != null) grid.reveal(uri,album,copies.get(index)==0 ? originalIndex(index) : -1);
         });
     }
 
@@ -429,16 +481,17 @@ public final class VideoBridge extends Activity {
         for (int i=0; i<2; i++) {
             int step = i == 0 ? -1 : 1;
             int next = index + step;
+            int count=(album==null?1:album.count)+copies.size();
             // Keep the open item available for undo, but skip removed items on later swipes.
             if (album != null && (album.mask & 8) != 0) {
-                while (next >= 0 && next < album.count && !controls.stillFavourite(album.id(next)))
+                while (next >= 0 && next < count && copies.get(next)==0 && !controls.stillFavourite(idAt(next)))
                     next += step;
             }
-            adjacent[i] = album != null && next >= 0 && next < album.count ? next : -1;
+            adjacent[i] = next >= 0 && next < count ? next : -1;
             ImageView side = sides[i];
             side.setImageDrawable(null);
-            if (album == null || next < 0 || next >= album.count) continue;
-            Uri key = album.uri(next);
+            if (next < 0 || next >= count) continue;
+            Uri key = uriAt(next);
             Bitmap cached = previews.get(key);
             if (cached != null) { side.setImageBitmap(cached); continue; }
             side.setImageBitmap(preview(key));
@@ -514,8 +567,29 @@ public final class VideoBridge extends Activity {
         if (playback!=null) playback.capture();
     }
 
+    private boolean editing;
+    void seekTrim(int millis) {
+        if(playback!=null)playback.seekTrim(millis);
+    }
+    VideoView editorPlayer(boolean open) {
+        editing=open;
+        if (playback!=null) {
+            playback.trimMode(open);
+            if (open) {
+                position=video.getCurrentPosition();
+                video.pause();
+                playback.suspend();
+            } else if (!isFinishing() && !isDestroyed()) {
+                video.seekTo(position);
+                if (resumed) playback.resume();
+            }
+            syncPlayback();
+        }
+        return video;
+    }
+
     private void syncPlayback() {
-        if (playback!=null) playback.visible(!controls.hidden() && !controls.infoVisible() && !inAlbum());
+        if (playback!=null) playback.visible(!editing && !controls.hidden() && !controls.infoVisible() && !inAlbum());
     }
 
     private void show(Bundle state) {
@@ -524,8 +598,8 @@ public final class VideoBridge extends Activity {
         int run = ++generation;
         long time = 0;
         boolean favourite = false;
-        if (album != null) {
-            int offset = album.order[index]*MediaIndex.STRIDE;
+        if (album != null && copies.get(index)==0) {
+            int offset = album.order[originalIndex(index)]*MediaIndex.STRIDE;
             time = album.scan.data[offset+1];
             favourite = (album.scan.data[offset+4] & 8) != 0;
         }
@@ -560,7 +634,7 @@ public final class VideoBridge extends Activity {
             player.setOnErrorListener((p,what,extra) -> { failed(run); return true; });
             player.setOnPreparedListener(p -> {
                 if (run != generation) return;
-                p.setLooping(true);
+                p.setLooping(!editing);
                 // A paused first frame can arrive without a rendering-start event.
                 p.setOnSeekCompleteListener(done -> {
                     if (run!=generation) return;
@@ -716,14 +790,14 @@ public final class VideoBridge extends Activity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
-        if (playback!=null && !inAlbum()) playback.resume();
+        if (playback!=null && !editing && !inAlbum()) playback.resume();
     }
 
     @Override protected void onPause() {
         resumed = false;
         if (video != null) {
             if (playback!=null) playback.suspend();
-            position = video.getCurrentPosition();
+            if (!editing) position = video.getCurrentPosition();
             video.pause();
         }
         super.onPause();
@@ -733,6 +807,13 @@ public final class VideoBridge extends Activity {
         if (uri != null) state.putString("uri",uri.toString());
         state.putBoolean("video",movie);
         state.putInt("index",index);
+        state.putLong("singleId",singleId);
+        long[] changes=new long[copies.size()*2];
+        for(int i=0;i<copies.size();i++){
+            changes[i*2]=copies.keyAt(i);
+            changes[i*2+1]=copies.valueAt(i);
+        }
+        state.putLongArray("viewerCopies",changes);
         state.putInt("position",position);
         if (playback!=null) playback.save(state);
         if (controls != null) controls.save(state);

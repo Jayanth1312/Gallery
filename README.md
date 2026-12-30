@@ -7,7 +7,7 @@
 <p>
   <img src="https://img.shields.io/badge/platform-Android%2010%2B%20(API%2029)-3DDC84?logo=android&logoColor=white" alt="Android 10+ (API 29)" />
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-informational" alt="ABI arm64-v8a" />
-  <img src="https://img.shields.io/badge/Blood-0.0.25-8A2BE2" alt="Blood 0.0.25" />
+  <img src="https://img.shields.io/badge/Blood-0.0.28-8A2BE2" alt="Blood 0.0.28" />
   <img src="https://img.shields.io/badge/NDK-27.0.12077973-orange" alt="NDK 27" />
 </p>
 
@@ -25,6 +25,12 @@
 </div>
 
 ---
+
+## Gallery editing
+
+The viewer's Edit action opens photo tools or the video trimmer. Save copy creates JPEG files in Pictures/Gallery or MP4 files in Movies/Gallery. The source stays intact. Recent and Videos are pinned in the first folder row and reflect the library access granted to Gallery.
+
+The first Gallery build downloads checksum-pinned Media3 Transformer dependencies to `.tools/media3` using curl and tar. The build uses the upstream Android Media3 lock plus `gallery/media3.sha256`. Playback continues to use Android MediaPlayer.
 
 ## Overview
 
@@ -73,13 +79,13 @@ flowchart LR
 
 ## Tech Stack
 
-| Component              | Technology                                                                   |
-| ---------------------- | ---------------------------------------------------------------------------- |
-| App & portable logic   | Blood `0.0.25`                                                               |
+| Component              | Technology                                                 |
+| ---------------------- | ---------------------------------------------------------- |
+| App & portable logic   | Blood `0.0.28`                                             |
 | Runtime & Android host | [Blood Native](https://github.com/erkamyaman/blood-native) |
-| Native bridge          | C via Android NDK `27.0.12077973`                                            |
-| Platform layer         | Java (`javac --release 11`) / Android SDK Platform `36`                      |
-| Packaging & tooling    | PowerShell `7.4+`, Python `3`, ZXing Core `3.5.3`                            |
+| Native bridge          | C via Android NDK `27.0.12077973`                          |
+| Platform layer         | Java (`javac --release 11`) / Android SDK Platform `36`    |
+| Packaging & tooling    | PowerShell `7.4+`, Python `3`, ZXing Core `3.5.3`          |
 
 ---
 
@@ -87,23 +93,23 @@ flowchart LR
 
 ### Prerequisites
 
-| Tool                  | Version / Notes                                                                                                              | Link                                                                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| **PowerShell**        | `7.4+` (run scripts with `pwsh`)                                                                                             | [Install PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows)    |
-| **Git**               | For cloning this repo and Blood Native                                                                                       | [Git for Windows](https://git-scm.com/download/win)                                                                   |
-| **Blood**             | `0.0.25` on `PATH` or under `.tools/` with stdlib                                                                            | [Windows install guide](https://github.com/anomalyco/blood/blob/v0.0.25/docs/windows-bootstrap.md#install-it)         |
-| **JDK**               | Temurin JDK `17` (`JAVA_HOME` set; builds target Java 11 bytecode)                                                           | [Eclipse Temurin](https://adoptium.net/temurin/releases/)                                                             |
-| **Python**            | Python `3` available as `python` (stdlib only)                                                                               | [Python for Windows](https://www.python.org/downloads/windows/)                                                       |
-| **Android**           | [Android Studio](https://developer.android.com/studio) (recommended) or standalone Command-line Tools. Required packages: `platform-tools`, `platforms;android-36`, `build-tools;36.0.0`, `ndk;27.0.12077973` | [Android Studio](https://developer.android.com/studio) · [sdkmanager](https://developer.android.com/tools/sdkmanager) |
-| **ZXing Core**        | `3.5.3` saved to `.tools/zxing.jar`                                                                                                                                                                      | [Maven Central](https://central.sonatype.com/artifact/com.google.zxing/core/3.5.3)                                    |
+| Tool           | Version / Notes                                                                                                                                                                                               | Link                                                                                                                  |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| **PowerShell** | `7.4+` (run scripts with `pwsh`)                                                                                                                                                                              | [Install PowerShell](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows)    |
+| **Git**        | For cloning this repo and Blood Native                                                                                                                                                                        | [Git for Windows](https://git-scm.com/download/win)                                                                   |
+| **Blood**      | `0.0.28` on `PATH` or under `.tools/` with stdlib                                                                                                                                                             | [Windows install guide](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md#install-it)         |
+| **JDK**        | Temurin JDK `17` (`JAVA_HOME` set; builds target Java 11 bytecode)                                                                                                                                            | [Eclipse Temurin](https://adoptium.net/temurin/releases/)                                                             |
+| **Python**     | Python `3` available as `python` (stdlib only)                                                                                                                                                                | [Python for Windows](https://www.python.org/downloads/windows/)                                                       |
+| **Android**    | [Android Studio](https://developer.android.com/studio) (recommended) or standalone Command-line Tools. Required packages: `platform-tools`, `platforms;android-36`, `build-tools;36.0.0`, `ndk;27.0.12077973` | [Android Studio](https://developer.android.com/studio) · [sdkmanager](https://developer.android.com/tools/sdkmanager) |
+| **ZXing Core** | `3.5.3` saved to `.tools/zxing.jar`                                                                                                                                                                           | [Maven Central](https://central.sonatype.com/artifact/com.google.zxing/core/3.5.3)                                    |
 
 ### 1. Recommended Setup (Android Studio + `setup.ps1`)
 
-1. Install **PowerShell 7.4+**, **Git**, **Python 3**, and **Blood `0.0.25`** (verify with `blood --version`).
+1. Install **PowerShell 7.4+**, **Git**, **Python 3**, and **Blood `0.0.28`** (verify with `blood --version`).
 2. Install **[Android Studio](https://developer.android.com/studio)** (recommended for most users).
    - Open it once to finish the SDK setup wizard.
    - Go to **Settings → Languages & Frameworks → Android SDK → SDK Tools**, enable **Android SDK Command-line Tools (latest)**, and click **Apply**.
-   - *(Don't use Android Studio? You can install JDK 17 and the standalone Android Command-line Tools separately and set `JAVA_HOME` / `ANDROID_HOME` — `setup.ps1` will detect them automatically.)*
+   - _(Don't use Android Studio? You can install JDK 17 and the standalone Android Command-line Tools separately and set `JAVA_HOME` / `ANDROID_HOME` — `setup.ps1` will detect them automatically.)_
 3. From the repository root, run:
 
 ```powershell
@@ -111,6 +117,7 @@ pwsh -NoProfile -File .\setup.ps1
 ```
 
 `setup.ps1` automatically:
+
 - Checks `git`, `python`, `blood`, and `JDK` (falls back to Android Studio's bundled JBR if `JAVA_HOME` isn't set).
 - Scans for **Android Studio** or a standalone Android SDK / `sdkmanager` (and prompts you to install Android Studio if neither is found).
 - Installs the required Android SDK & NDK packages (`platform-tools`, `platforms;android-36`, `build-tools;36.0.0`, `ndk;27.0.12077973`).
@@ -235,21 +242,21 @@ Keep signing keys and passwords strictly local (`.keystore` and `.jks` files are
 
 ## Troubleshooting
 
-| Symptom                                    | Resolution                                                                                          |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------- |
-| Build targets Pulse instead of Gallery     | Pass `-App gallery` explicitly to `build.ps1`.                                                      |
-| `blood`, `javac`, or `JAVA_HOME` not found | Verify `blood --version`, `javac -version`, and `$env:JAVA_HOME`.                                   |
-| Missing SDK or NDK tool                    | Check `ANDROID_HOME` and confirm Platform `36`, Build Tools `36.0.0`, and NDK `27.0.12077973`.      |
-| Missing host hook or upstream file         | Pull the latest `blood-native` checkout or re-run `.\setup.ps1`.                                    |
-| ZXing JAR is missing                       | Re-run `.\setup.ps1` or download `core-3.5.3.jar` to `.tools/zxing.jar`.                            |
-| Device unauthorized / multiple devices     | Accept the USB debugging prompt on the device, or pass `-s <serial>` to `adb`.                      |
-| APK ABI mismatch                           | Confirm `arm64-v8a` is supported via `adb shell getprop ro.product.cpu.abilist`.                    |
-| APK signature mismatch                     | Reinstall using an APK signed with the same key, or uninstall the previous copy first.              |
-| Gallery shows no media                     | Check Android photo and video permissions, including items selected under partial access.           |
+| Symptom                                    | Resolution                                                                                     |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| Build targets Pulse instead of Gallery     | Pass `-App gallery` explicitly to `build.ps1`.                                                 |
+| `blood`, `javac`, or `JAVA_HOME` not found | Verify `blood --version`, `javac -version`, and `$env:JAVA_HOME`.                              |
+| Missing SDK or NDK tool                    | Check `ANDROID_HOME` and confirm Platform `36`, Build Tools `36.0.0`, and NDK `27.0.12077973`. |
+| Missing host hook or upstream file         | Pull the latest `blood-native` checkout or re-run `.\setup.ps1`.                               |
+| ZXing JAR is missing                       | Re-run `.\setup.ps1` or download `core-3.5.3.jar` to `.tools/zxing.jar`.                       |
+| Device unauthorized / multiple devices     | Accept the USB debugging prompt on the device, or pass `-s <serial>` to `adb`.                 |
+| APK ABI mismatch                           | Confirm `arm64-v8a` is supported via `adb shell getprop ro.product.cpu.abilist`.               |
+| APK signature mismatch                     | Reinstall using an APK signed with the same key, or uninstall the previous copy first.         |
+| Gallery shows no media                     | Check Android photo and video permissions, including items selected under partial access.      |
 
 ---
 
 ## Upcoming
 
-1. Image and video editor.
-2. Wallpaper and contact avatar application support.
+- [x] Image and video editor.
+      Wallpaper and contact avatar application support.

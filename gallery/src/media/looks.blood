@@ -1,0 +1,49 @@
+namespace bn_host
+
+// Android ColorMatrix rows. One batch serves both the strip and full-resolution export.
+@export("gallery_looks")
+pub fn gallery_looks(mut output: [f32], mean: f32) -> u32 {
+    if output.len < 420 { return 0 }
+    // Saturation, contrast, brightness, warmth, green offset. Last entry is Auto.
+    let presets: Vec<f32> = [
+        1.0,1.0,0.0,0.0,0.0, 1.35,1.16,0.0,0.0,0.0,
+        0.85,1.07,7.0,12.0,4.0, 1.16,1.12,5.0,17.0,2.0,
+        0.9,1.19,6.0,9.0,3.0, 0.74,1.25,8.0,11.0,0.0,
+        0.82,1.18,1.0,14.0,-4.0, 0.65,1.08,6.0,5.0,7.0,
+        0.84,1.03,7.0,-2.0,-7.0, 0.9,1.24,11.0,8.0,5.0,
+        0.68,1.09,9.0,10.0,8.0, 0.78,1.08,3.0,-5.0,4.0,
+        0.94,1.16,9.0,-9.0,-4.0, 1.12,1.42,8.0,-5.0,-1.0,
+        1.08,1.21,1.0,-14.0,-6.0, 0.72,1.04,0.0,-11.0,3.0,
+        0.0,1.03,1.0,0.0,0.0, 0.0,1.22,7.0,0.0,0.0,
+        0.0,1.38,-5.0,0.0,0.0, 0.0,1.58,8.0,0.0,0.0,
+        1.13,1.10,((132.0-mean)*0.38).max(-28.0).min(28.0),0.0,0.0
+    ]
+    for i in 0..21 {
+        let p = i*5
+        let sat = presets[p]
+        let contrast = presets[p+1]
+        let gray = (1.0-sat)*contrast
+        for c in 0..3 {
+            let row = i*20+c*5
+            output[row] = gray*0.213
+            output[row+1] = gray*0.715
+            output[row+2] = gray*0.072
+            output[row+c] += sat*contrast
+            output[row+3] = 0.0
+            let tint = if c == 0 { presets[p+3] } else if c == 1 { presets[p+4] } else { -presets[p+3] }
+            output[row+4] = (1.0-contrast)*127.5+presets[p+2]+tint
+        }
+        for j in 15..20 { output[i*20+j] = if j == 18 { 1.0 } else { 0.0 } }
+    }
+    1
+}
+
+test "look matrices preserve alpha and auto responds to exposure" {
+    let v = Vec.filled<f32>(420,0.0)
+    assert gallery_looks(mut v.items.slice_mut(0,420),20.0) == 1
+    assert v[0] == 1.0 && v[6] == 1.0 && v[12] == 1.0 && v[4] == 0.0
+    assert v[320] == v[325] && v[404] > 0.0
+    for i in 0..21 { assert v[i*20+18] == 1.0 }
+    assert gallery_looks(mut v.items.slice_mut(0,420),240.0) == 1
+    assert v[404] < 0.0
+}
