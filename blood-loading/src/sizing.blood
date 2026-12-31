@@ -1,0 +1,63 @@
+namespace bn_host
+
+// Source width, height and viewport width, height in pixels. Never upscale.
+@export("gallery_fit")
+pub fn gallery_fit(mut size: [i32]) -> u32 {
+    if size.len != 4 { return 0 }
+    for i in 0..4 { if size[i] <= 0 { return 0 } }
+    let w = size[0].to_i64()
+    let h = size[1].to_i64()
+    let x = size[2].to_i64()
+    let y = size[3].to_i64()
+    if w <= x && h <= y { return 1 }
+    if x * h <= y * w {
+        size[0] = size[2]
+        size[1] = (h * x / w).to_i32()
+        if size[1] == 0 { size[1] = 1 }
+    } else {
+        size[1] = size[3]
+        size[0] = (w * y / h).to_i32()
+        if size[0] == 0 { size[0] = 1 }
+    }
+    1
+}
+
+test "viewer preserves aspect ratio without enlarging small images" {
+    let size: Vec<i32> = [4000,3000,1080,1920]
+    assert gallery_fit(mut size.items.slice_mut(0,4)) == 1
+    assert size[0] == 1080 && size[1] == 810
+    assert gallery_fit(mut size.items.slice_mut(0,4)) == 1
+    assert size[0] == 1080 && size[1] == 810
+    let tall: Vec<i32> = [1,20000,1080,1920]
+    assert gallery_fit(mut tall.items.slice_mut(0,4)) == 1
+    assert tall[0] == 1 && tall[1] == 1920
+}
+
+// Fill the short edge before square cropping. Bound panoramas to three
+// tile widths so elongated screenshots cannot force a full-size decode.
+@export("gallery_crop_size")
+pub fn gallery_crop_size(mut size: [i32]) -> u32 {
+    if size.len != 3 { return 0 }
+    let w = size[0].to_i64()
+    let h = size[1].to_i64()
+    let side = size[2].to_i64()
+    if w <= 0 || h <= 0 || side <= 0 || side > 640 { return 0 }
+    let short = if w < h { w } else { h }
+    let long = if w > h { w } else { h }
+    let divisor = if long > 3*short { long } else { 3*short }
+    if divisor <= 3*side { return 1 }
+    for i in 0..2 {
+        size[i] = ((size[i].to_i64()*3*side + divisor/2)/divisor).to_i32()
+        if size[i] < 1 { size[i] = 1 }
+    }
+    1
+}
+
+test "crop decode preserves portrait detail and bounds panoramas" {
+    let portrait: Vec<i32> = [1080,2400,405]
+    assert gallery_crop_size(mut portrait.items.slice_mut(0,3)) == 1
+    assert portrait[0] == 405 && portrait[1] == 900
+    let wide: Vec<i32> = [20000,1,400]
+    assert gallery_crop_size(mut wide.items.slice_mut(0,3)) == 1
+    assert wide[0] == 1200 && wide[1] == 1
+}

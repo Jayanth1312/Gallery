@@ -32,20 +32,9 @@ public final class VideoBridge extends Activity {
     private View shade;
     private final int[] adjacent = {-1,-1};
     private final ImageView[] sides = new ImageView[2];
-    private static final class FrameEntry {
-        final Bitmap bitmap;
-        final boolean downsampled;
-        final int viewW, viewH;
-        FrameEntry(Bitmap bitmap, boolean downsampled, int viewW, int viewH) {
-            this.bitmap = bitmap;
-            this.downsampled = downsampled;
-            this.viewW = viewW;
-            this.viewH = viewH;
-        }
-    }
 
     private final android.util.LruCache<Uri,Bitmap> previews = new android.util.LruCache<>(3);
-    private android.util.LruCache<Uri,FrameEntry> fullPreviews;
+    private PhotoCache fullPreviews;
     private ThreadPoolExecutor loader;
     private android.os.CancellationSignal sideReads;
     private android.os.CancellationSignal activeDecodeSignal;
@@ -53,11 +42,6 @@ public final class VideoBridge extends Activity {
     private boolean constrained;
     private int previewSide;
     private int pixelLimit;
-
-    static int photoBudget(long heapBytes,boolean constrained) {
-        // Leave room for the visible photo, the next decode, the grid and video surfaces.
-        return constrained ? (int)Math.max(1000000L,Math.min(3000000L,heapBytes/48)) : 8000000;
-    }
 
     private void cancelActiveReads() {
         if (pendingUpgrade != null) {
@@ -170,13 +154,8 @@ public final class VideoBridge extends Activity {
             new LinkedBlockingQueue<>());
         loader.allowCoreThreadTimeOut(true);
         previewSide=constrained ? 512 : 960;
-        pixelLimit=photoBudget(runtime.maxMemory(),constrained);
-        int sideBudget = constrained
-            ? (int)Math.min(12L*1024*1024, runtime.maxMemory()/10)
-            : (int)Math.min(36L*1024*1024, runtime.maxMemory()/6);
-        fullPreviews = new android.util.LruCache<Uri,FrameEntry>(Math.max(1, sideBudget)) {
-            @Override protected int sizeOf(Uri key, FrameEntry entry) { return entry.bitmap.getAllocationByteCount(); }
-        };
+        pixelLimit=PhotoCache.photoBudget(runtime.maxMemory(),constrained);
+        fullPreviews = new PhotoCache(runtime.maxMemory(), constrained);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         dark = (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
@@ -646,10 +625,6 @@ public final class VideoBridge extends Activity {
         if (folderGrid!=null) folderGrid.onStarChanged();
     }
 
-    private boolean matchesViewport(FrameEntry entry, int w, int h) {
-        return entry != null && Math.abs(entry.viewW - w) <= 8 && Math.abs(entry.viewH - h) <= 8;
-    }
-
     private int[] viewportSize() {
         if (stage.getWidth() > 0 && stage.getHeight() > 0) {
             return new int[]{stage.getWidth(), stage.getHeight()};
@@ -663,28 +638,6 @@ public final class VideoBridge extends Activity {
         android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(dm);
         return new int[]{Math.max(1, dm.widthPixels), Math.max(1, dm.heightPixels)};
-    }
-
-    private Bitmap decodeFitted(Uri target, int w, int h, float maxQuality, int run,
-                                android.os.CancellationSignal cancel, boolean[] downsampled) throws java.io.IOException {
-        float quality = Math.min(maxQuality, (float)Math.sqrt(pixelLimit / ((double)w * h)));
-        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), target),
-            (d, info, source) -> {
-                if (run != generation || (cancel != null && cancel.isCanceled()))
-                    throw new java.util.concurrent.CancellationException();
-                int[] size = {info.getSize().getWidth(), info.getSize().getHeight(),
-                    Math.round(w * quality), Math.round(h * quality)};
-                if (!MediaPlan.fit(size)) throw new IllegalArgumentException("Invalid image size");
-                if (downsampled != null)
-                    downsampled[0] = size[0] < info.getSize().getWidth() || size[1] < info.getSize().getHeight();
-                d.setTargetSize(size[0], size[1]);
-            });
-    }
-
-    private void cacheFull(Uri key, Bitmap bitmap, boolean downsampled, int viewW, int viewH) {
-        int bytes = bitmap.getAllocationByteCount();
-        if (bytes > fullPreviews.maxSize()) return;
-        fullPreviews.put(key, new FrameEntry(bitmap, downsampled, viewW, viewH));
     }
 
     private void scheduleUpgrade(int run, Uri target, int w, int h, long delayMs) {
@@ -737,7 +690,7 @@ public final class VideoBridge extends Activity {
         final boolean nextVideo = idAt(nextIndex) < 0;
         final ImageView incoming = sides[slideDir < 0 ? 0 : 1];
         int[] vp = viewportSize();
-        FrameEntry cached = nextVideo ? null : fullPreviews.get(nextUri);
+        PhotoCache.FrameEntry cached = nextVideo ? null : fullPreviews.get(nextUri);
         Bitmap bmp = cached != null ? cached.bitmap : previews.get(nextUri);
         if (bmp == null) bmp = preview(nextUri);
         incoming.setImageBitmap(bmp);
@@ -808,10 +761,10 @@ public final class VideoBridge extends Activity {
                 if (cachedVideo != null) { side.setImageBitmap(cachedVideo); continue; }
                 side.setImageBitmap(preview(key));
             } else {
-                FrameEntry ready = fullPreviews.get(key);
+                PhotoCache.FrameEntry ready = fullPreviews.get(key);
                 if (ready != null) {
                     side.setImageBitmap(ready.bitmap);
-                    if (matchesViewport(ready, w, h)) continue;
+                    if (PhotoCache.matchesViewport(ready, w, h)) continue;
                 } else {
                     Bitmap fallback = previews.get(key);
                     side.setImageBitmap(fallback != null ? fallback : preview(key));
@@ -826,7 +779,7 @@ public final class VideoBridge extends Activity {
                     boolean fromOriginal = false;
                     if (!isVideo) {
                         try {
-                            bitmap = decodeFitted(key, w, h, 1f, run, signal, downsampled);
+                            bitmap = PhotoCache.decodeFitted(getContentResolver(), pixelLimit, () -> run != generation, key, w, h, 1f, signal, downsampled);
                             fromOriginal = bitmap != null;
                         } catch (Exception ignored) { /* Fall back to provider thumbnail. */ }
                     }
@@ -841,7 +794,7 @@ public final class VideoBridge extends Activity {
                     boolean wasDownsampled = downsampled != null && downsampled[0];
                     runOnUiThread(() -> {
                         if (run!=generation || signal.isCanceled() || closing || isFinishing()) return;
-                        if (storeFull) cacheFull(key, loaded, wasDownsampled, w, h);
+                        if (storeFull) fullPreviews.cacheFull(key, loaded, wasDownsampled, w, h);
                         else previews.put(key, loaded);
                         side.setImageBitmap(loaded);
                     });
@@ -951,7 +904,7 @@ public final class VideoBridge extends Activity {
         if (!opening && grid() != null) grid().reserveTile(uri);
         controls.bind(uri,movie,time,favourite);
         int[] initialVp = viewportSize();
-        boolean currentCached = !movie && matchesViewport(fullPreviews.get(uri), initialVp[0], initialVp[1]);
+        boolean currentCached = !movie && PhotoCache.matchesViewport(fullPreviews.get(uri), initialVp[0], initialVp[1]);
         prepareSides(run, !currentCached);
         decoder.getQueue().clear();
         if (video != null) { video.stopPlayback(); video = null; }
@@ -1009,8 +962,8 @@ public final class VideoBridge extends Activity {
             Uri target = uri;
             int[] vp = viewportSize();
             int w = vp[0], h = vp[1];
-            FrameEntry ready = fullPreviews.get(target);
-            if (matchesViewport(ready, w, h)) {
+            PhotoCache.FrameEntry ready = fullPreviews.get(target);
+            if (PhotoCache.matchesViewport(ready, w, h)) {
                 Bitmap bitmap = ready.bitmap;
                 float fit = Math.min((float)w/bitmap.getWidth(), (float)h/bitmap.getHeight());
                 transform[10] = bitmap.getWidth()*fit;
@@ -1036,11 +989,11 @@ public final class VideoBridge extends Activity {
         if (run!=generation || (signal != null && signal.isCanceled())) return;
         try {
             final boolean[] downsampled = {false};
-            Bitmap bitmap = decodeFitted(target, w, h, highRes ? 2f : 1f, run, signal, downsampled);
+            Bitmap bitmap = PhotoCache.decodeFitted(getContentResolver(), pixelLimit, () -> run != generation, target, w, h, highRes ? 2f : 1f, signal, downsampled);
             if (run != generation || (signal != null && signal.isCanceled())) return;
             runOnUiThread(() -> {
                 if (run != generation || (signal != null && signal.isCanceled()) || closing || isFinishing()) return;
-                if (!highRes) cacheFull(target, bitmap, downsampled[0], w, h);
+                if (!highRes) fullPreviews.cacheFull(target, bitmap, downsampled[0], w, h);
                 float fit = Math.min((float)w/bitmap.getWidth(),(float)h/bitmap.getHeight());
                 transform[10] = bitmap.getWidth()*fit;
                 transform[11] = bitmap.getHeight()*fit;
@@ -1226,4 +1179,3 @@ public final class VideoBridge extends Activity {
         super.onDestroy();
     }
 }
-

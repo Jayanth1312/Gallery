@@ -24,6 +24,15 @@ After building, run `blood test app` with a native compiler and `blood test bn_h
 | `blood-native/`                                              | Shared runtime, layout and Android host templates                          |
 | `gallery/host/media.c`                                       | JNI adapters between MediaPlan and Blood exports, viewer entry point       |
 
+## Image loading under blood-loading/
+
+| Path | Responsibility |
+| --- | --- |
+| `src/previews.blood`, `src/sizing.blood` | Thumbnail budgets, retention, prefetch order, image fitting and crop sizes |
+| `host/loading.c` | JNI adapters for the image loading exports |
+| `android/BitmapBridge.java` | Thumbnail scheduling, memory and disk caches, photo decoding and video frames |
+| `android/PhotoCache.java` | Viewer photo decoding, viewport matching and preview cache |
+
 ## Blood sources under gallery/src/
 
 | File                                                               | Responsibility                                                                                                                  |
@@ -38,7 +47,7 @@ After building, run `blood test app` with a native compiler and `blood test bn_h
 | `media/index.blood`                                                | Sorting, incremental indexing, row offsets, folder ordering and eviction                                                        |
 | `media/membership.blood`                                           | Experimental flat folder membership planner                                                                                     |
 | `media/changes.blood`, `media/favourites.blood`                    | Media change batching and favourite overrides                                                                                   |
-| `media/files.blood`, `media/previews.blood`                        | Image fitting and crop sizing, filename and batch year validation, per-zoom thumbnail sizes and budgets, retention and prefetch |
+| `media/files.blood` | Filename and batch year validation |
 | `motion/gestures.blood`, `motion/transitions.blood`                | Viewer gestures and paging, transition frames and root tab swipe rules                                                          |
 
 ## Android adapters under gallery/android/
@@ -50,7 +59,7 @@ After building, run `blood test app` with a native compiler and `blood test bn_h
 | `GridSelection.java`, `TimelineScroll.java` | Selection touch handling and timeline scrubber                                                                                          |
 | `AndroidActions.java`, `BatchActions.java`  | Viewer file operations, Android intents and multi-item actions                                                                          |
 | `FolderSheet.java`                          | Destination picker and lazy covers                                                                                                      |
-| `BitmapBridge.java`                         | Sampled original photo decoding, provider fallback, per-zoom caching and folder transitions                                             |
+| `FolderTransition.java` | Folder snapshots and transition animation |
 | `EditorStage.java`, `EditCopy.java`         | Android preview surfaces, crop and trim handles, Media3 export and MediaStore copy publication                                          |
 | `Playback.java`, `VideoBridge.java`         | Player integration and viewer activity                                                                                                  |
 

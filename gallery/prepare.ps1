@@ -1,7 +1,7 @@
 # Extend only the generated host. Keep the upstream checkout independent.
 Remove-Item ./java -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force ./java | Out-Null
-Copy-Item "$android/src/dev/bloodnative/tour/*.java","$root/gallery/android/*.java" ./java -Force
+Copy-Item "$android/src/dev/bloodnative/tour/*.java","$root/gallery/android/*.java","$root/blood-loading/android/*.java" ./java -Force
 function Update-GalleryHost($file, $anchor, $replacement) {
     $source = Get-Content $file -Raw
     if (!$source.Contains($anchor)) { throw "Missing Plasma hook $anchor" }

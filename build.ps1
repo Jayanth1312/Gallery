@@ -33,7 +33,7 @@ Copy-Item "$root/blood-native/blood/native","$root/blood-native/standalone/host"
 Set-Location ./project
 $galleryBridge = @()
 if ($App -eq 'gallery') {
-    Copy-Item "$root/gallery/src/media/*.blood","$root/gallery/src/motion/*.blood" ./.blood-native/host -Force
+    Copy-Item "$root/blood-loading/src/*.blood","$root/gallery/src/media/*.blood","$root/gallery/src/motion/*.blood" ./.blood-native/host -Force
     $hostFile = './.blood-native/host/host.blood'
     $hostSource = Get-Content $hostFile -Raw
     $start = $hostSource.IndexOf('@export("bn_open")')
@@ -45,7 +45,7 @@ if ($App -eq 'gallery') {
     $source = Get-Content $package -Raw
     if (!$source.Contains('"bn_wave"')) { throw 'Missing Blood host export hook' }
     $source.Replace('"bn_wave"', '"bn_wave", "gallery_looks", "gallery_horizontal", "gallery_destination", "gallery_membership", "gallery_index", "gallery_append", "gallery_offsets", "gallery_budget", "gallery_gesture", "gallery_page", "gallery_retention", "gallery_previews", "gallery_preview_side", "gallery_crop_size", "gallery_fit", "gallery_valid_name", "gallery_valid_year", "gallery_changes", "gallery_stars", "gallery_row", "gallery_evict", "gallery_folders", "gallery_patch", "gallery_star_set", "gallery_motion", "gallery_viewer_open"') | Set-Content $package
-    $galleryBridge = @("$root/gallery/host/media.c")
+    $galleryBridge = @("$root/gallery/host/media.c", "$root/blood-loading/host/loading.c")
 }
 blood check app
 blood build bn_host --release --emit cdylib --target android-arm64 -o "$lib/libbloodapp.so"

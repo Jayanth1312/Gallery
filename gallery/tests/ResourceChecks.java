@@ -109,8 +109,8 @@ public final class ResourceChecks {
         check(low[7]==80 && high[7]==100,"disk quality");
         check(low[0]==14 && low[1]==1 && low[4]==4 && high[0]==102 && high[1]==3 && high[4]==12,"workers");
         check(MediaPlan.previews(new int[20],50,8,500,true,12,true)==8,"fling");
-        check(VideoBridge.photoBudget(96L<<20,true)==2097152,"low photo");
-        check(VideoBridge.photoBudget(512L<<20,false)==8000000,"high photo");
+        check(PhotoCache.photoBudget(96L<<20,true)==2097152,"low photo");
+        check(PhotoCache.photoBudget(512L<<20,false)==8000000,"high photo");
         int n=20003;
         MediaIndex.Scan scan=new MediaIndex.Scan(false,false);
         scan.reserve(n);

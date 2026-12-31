@@ -24,7 +24,9 @@ Keep scan and cache rules in `src/media`, and gesture and animation math in
 | Android file | Responsibilities |
 | --- | --- |
 | MediaStoreBridge.java | Provider queries, recycled grid, scan storage, preferences and native declarations |
-| BitmapBridge.java | Preview decoding, bitmap cache and folder snapshots |
+| [BitmapBridge.java](../blood-loading/android/BitmapBridge.java) | Thumbnail decoding, scheduling and caching |
+| [PhotoCache.java](../blood-loading/android/PhotoCache.java) | Fitted photo decoding and viewport cache |
+| FolderTransition.java | Folder snapshots and animations |
 | VideoBridge.java | Viewer activity, media surfaces and shared zoom gestures |
 | Playback.java | Seek, mute, playback rate, frame capture and preview |
 | GridSelection.java | Range selection, auto-scroll and thumbnail indicators |
